@@ -58,7 +58,7 @@ class SecurityModeVerticle : AbstractServantVerticle(Constant.SECURITY_MODE_VERT
                     AgentTransition(
                         When { _ , input -> Events.DOOR_STATUS_CHANGED.equals(input.operation) && "false" == input.entityAs(NewStatus::class.java).status},
                         Then { _ , _ ->
-                            v.publishAction(HomeVerticle.Actions.NOTIFY_ALL_BOSS, TextMessageToTheBoss("door is opened"))
+                            v.publishAction(HomeVerticle.Actions.NOTIFY_ALL_BOSS, TextMessageToTheBoss("door was opened"))
                             ON
                         }
                     ),
