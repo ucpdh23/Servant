@@ -10,6 +10,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.telegram.telegrambots.bots.TelegramLongPollingBot;
 import org.telegram.telegrambots.meta.TelegramBotsApi;
+import org.telegram.telegrambots.meta.api.methods.send.SendDocument;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.methods.send.SendVideo;
 import org.telegram.telegrambots.meta.api.objects.InputFile;
@@ -73,8 +74,6 @@ public class TelegramService extends TelegramLongPollingBot {
 	}
 
 	private Pair<String, Boolean> resolveMessage(Update update) {
-		final String messageTextReceived = update.getMessage().getText();
-
 		String messageTextSent = null;
 		if (update.getMessage().getReplyToMessage() != null) {
 			messageTextSent = update.getMessage().getReplyToMessage().getText();
@@ -102,8 +101,19 @@ public class TelegramService extends TelegramLongPollingBot {
 			Voice voice = update.getMessage().getVoice();
 
 			File file = ParrotUtils.downloadAudio("https://api.telegram.org", this.mToken, voice.getFileId(), this.mModeDebug);
-			return Pair.of(ParrotUtils.transcribe("https://api.wit.ai", this.mWitToken, file), Boolean.TRUE);
+			String transcription = ParrotUtils.transcribe("https://api.wit.ai", this.mWitToken, file);
+
+			// Keep the reply-to correlation (source/received) also for voice messages, so a spoken
+			// answer to a message (e.g. sent through POST /notify/boss) can be matched back to it,
+			// using the transcribed text as the received answer.
+			String messageToCommunicate = (messageTextSent != null)?
+					"source: " + messageTextSent + "\treceived: " + transcription
+					: transcription;
+
+			return Pair.of(messageToCommunicate, Boolean.TRUE);
 		} else {
+			final String messageTextReceived = update.getMessage().getText();
+
 			String messageToCommunicate = (messageTextSent != null)?
 					"source: " + messageTextSent + "\treceived: " + messageTextReceived
 					: messageTextReceived;
@@ -132,6 +142,25 @@ public class TelegramService extends TelegramLongPollingBot {
 		return true;
 	}
 	
+	public boolean sendDocument(String user, String text, File file) {
+		String chatId = (String) this.mConversations.get(user);
+
+		SendDocument message = SendDocument.builder()
+				.chatId(chatId)
+				.caption(text)
+				.document(new InputFile(file))
+				.build();
+
+		try {
+			execute(message);
+		} catch (TelegramApiException e) {
+			LOGGER.warn(e.getMessage(), e);
+			return false;
+		}
+
+		return true;
+	}
+
 	public boolean send(String user, String text) {
 		String chatId = (String) this.mConversations.get(user);
 

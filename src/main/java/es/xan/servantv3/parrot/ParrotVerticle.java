@@ -40,6 +40,7 @@ public class ParrotVerticle extends AbstractServantVerticle implements Communica
 		 */
 		SEND(TextMessage.class),
 		SEND_VIDEO(VideoMessage.class),
+		SEND_DOCUMENT(DocumentMessage.class),
 		;
 		
 		private Class<?> mMessageClass;
@@ -69,6 +70,10 @@ public class ParrotVerticle extends AbstractServantVerticle implements Communica
 
 	public void send_video(VideoMessage message) {
 		channel.sendVideo(message.getUser(), message.getMessage(), new File(message.getFilepath()));
+	}
+
+	public void send_document(DocumentMessage message) {
+		channel.sendDocument(message.getUser(), message.getMessage(), new File(message.getFilepath()));
 	}
 	
 	

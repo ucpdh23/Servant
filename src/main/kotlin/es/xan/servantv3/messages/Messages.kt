@@ -22,6 +22,11 @@ data class TextMessage(var user: String, var message: String)
 data class VideoMessage(var user: String, var message: String, var filepath: String)
 
 /**
+ * Message used to send a generic file attachment (document) to a user through Telegram
+ */
+data class DocumentMessage(var user: String, var message: String, var filepath: String)
+
+/**
  * Message for reply
  */
 data class JiraMessage(var agent: String, var issueNumber: Int, var message: String)
@@ -57,6 +62,19 @@ data class UpdateState(var newStatus: String)
  * Configures a dynamic property of a verticle
  */
 data class Configure(var field: String, var value: String)
+
+/**
+ * Sends a message to the boss that may be answered back from Telegram. [attachmentPath], when
+ * present, is a file already reachable by the Servant process that gets attached to the Telegram
+ * message (see BossMessageVerticle).
+ */
+data class SendBossMessageRequest(var text: String, var attachmentPath: String? = null)
+
+/**
+ * Looks up a message previously sent with SendBossMessageRequest, to check whether (and how) the
+ * boss has answered it.
+ */
+data class GetBossMessageRequest(var id: Long)
 
 /**
  * DTOs

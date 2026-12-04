@@ -2,6 +2,7 @@ package es.xan.servantv3.brain.nlp;
 
 
 import es.xan.servantv3.Action;
+import es.xan.servantv3.boss.BossMessageVerticle;
 import es.xan.servantv3.brain.BrainVerticle;
 import es.xan.servantv3.brain.STSVerticle;
 import es.xan.servantv3.brain.UserContext;
@@ -407,6 +408,13 @@ public enum Rules {
 			(tokens, userContext) -> {return new TextMessage("dummy", userContext.thisMessage);},
 			msg -> {return reply(null, OperationUtils.forwarding(msg));},
 			"Mark device status"
+	),
+	BOSS_MESSAGE_ANSWER(BossMessageVerticle.Actions.RECORD_ANSWER,
+			isContextFree()
+					.and(messageStartsWith("source: [servant#")),
+			(tokens, userContext) -> {return new TextMessage(userContext.getUser(), userContext.thisMessage);},
+			msg -> {return reply(null, OperationUtils.forwarding(msg));},
+			"Registra la respuesta del usuario a un mensaje enviado via POST /notify/boss"
 	),
 	GITHUB_FETCH_ISSUES(AzureDevOpsVerticle.Actions.FETCH_OPEN_WORK_ITEMS,
 			isContextFree()
