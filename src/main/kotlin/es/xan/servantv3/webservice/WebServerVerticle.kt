@@ -47,6 +47,7 @@ class WebServerVerticle : AbstractServantVerticle(Constant.WEBSERVER_VERTICLE) {
 		router = TemperatureController(router, this).create();
 		router = DevicesController(router, this).create();
 		router = NotifyController(router, this).create();
+		router = DocumentController(router, this).create();
 		router = MainController(router, this).create();
 		router = SecurityController(router, this).create();
 

@@ -59,6 +59,18 @@ data class UpdateState(var newStatus: String)
 data class Configure(var field: String, var value: String)
 
 /**
+ * Request to render a markdown document (optionally containing mermaid diagrams) as a PDF
+ * and store it in Dropbox under <project>/<document>.pdf
+ */
+data class GenerateDocumentRequest(var project: String, var document: String, var markdown: String)
+
+/**
+ * Uploads a file to Dropbox. [path] is relative to the DropboxVerticle's configured rootFolder,
+ * [contentBase64] is the Base64 encoded content of the file.
+ */
+data class UploadFileRequest(var path: String, var contentBase64: String)
+
+/**
  * DTOs
  */
 

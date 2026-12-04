@@ -61,5 +61,14 @@
 		"uri": "",
 		"username" : "",
 		"password" : ""
+	},
+	"DropboxVerticle" : {
+		"appKey" : "",
+		"appSecret" : "",
+		"refreshToken" : "",
+		"rootFolder" : "/documents"
+	},
+	"DocumentVerticle" : {
+		"mmdcPath" : "mmdc"
 	}
 }

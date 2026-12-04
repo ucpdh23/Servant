@@ -36,6 +36,8 @@ public class Constant {
     public static final String ROAD_VERTICLE = "road.verticle";
     public static final String PI_VERTICLE = "pi.verticle";
     public static final String MCP_VERTICLE = "mcp.verticle";
+    public static final String DROPBOX_VERTICLE = "dropbox.verticle";
+    public static final String DOCUMENT_VERTICLE = "document.verticle";
 
 
     public static final String EVENT = "event";

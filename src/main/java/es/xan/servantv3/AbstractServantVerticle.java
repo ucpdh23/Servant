@@ -13,6 +13,7 @@ import es.xan.servantv3.api.*;
 import io.vertx.core.AbstractVerticle;
 import io.vertx.core.AsyncResult;
 import io.vertx.core.Handler;
+import io.vertx.core.eventbus.DeliveryOptions;
 import io.vertx.core.eventbus.EventBus;
 import io.vertx.core.eventbus.Message;
 import io.vertx.core.json.JsonObject;
@@ -276,7 +277,10 @@ public class AbstractServantVerticle extends AbstractVerticle {
 		builder.setAction(send.getName());
 		String verticleName = resolveVerticleName(send.getClass().getCanonicalName());
 		// LOGGER.debug("verticleName {}", verticleName);
-		vertx.eventBus().send(verticleName, builder.build());
+		var options = new DeliveryOptions();
+		options.setSendTimeout(60000);
+
+		vertx.eventBus().send(verticleName, builder.build(), options);
 	}
 	
 	public void publishAction(Action send, Object item) {
@@ -286,7 +290,10 @@ public class AbstractServantVerticle extends AbstractVerticle {
 		builder.setBean(JsonUtils.toJson(item));
 		String verticleName = resolveVerticleName(send.getClass().getCanonicalName());
 		// LOGGER.debug("verticleName {}", verticleName);
-		vertx.eventBus().send(verticleName, builder.build());
+		var options = new DeliveryOptions();
+		options.setSendTimeout(60000);
+
+		vertx.eventBus().send(verticleName, builder.build(), options);
 	}
 
 	public void publishActionWithRawBean(Action send, JsonObject bean) {
@@ -312,8 +319,11 @@ public class AbstractServantVerticle extends AbstractVerticle {
 			builder.setBean(JsonUtils.toJson(item));
 		
 		JsonObject object = builder.build();
+
+		var options = new DeliveryOptions();
+		options.setSendTimeout(60000);
 		
-		vertx.eventBus().request(resolveVerticleName(send.getClass().getCanonicalName()), object, replyHandler);
+		vertx.eventBus().request(resolveVerticleName(send.getClass().getCanonicalName()), object, options, replyHandler);
 	}
 
 	private static String resolveVerticleName(String canonicalName) {
