@@ -53,6 +53,12 @@ data  class Sensor(var sensor: String)
  */
 data class ShoppingListDateRequest(var date: String)
 
+/**
+ * Identifies a Hacker News discussion thread (numeric HN item id) whose comments should be
+ * summarized, see ProductivityVerticle.Actions.SUMMARIZE_HN_COMMENTS
+ */
+data class HNSummaryRequest(var itemId: String)
+
 
 /**
  *

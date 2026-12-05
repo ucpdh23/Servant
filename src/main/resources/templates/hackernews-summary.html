@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <title>Resumen de comentarios - HackerNews</title>
+    <style>
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: sans-serif;
+    padding: 8px;
+}
+
+.container {
+    padding: 8px;
+    max-width: 800px;
+}
+
+.title {
+    font-size: 20px;
+    font-weight: 600;
+    margin-bottom: 8px;
+}
+
+.summary {
+    white-space: pre-wrap;
+    line-height: 1.4;
+    margin: 12px 0;
+}
+
+.error {
+    color: #a33;
+    margin: 12px 0;
+}
+
+.back-link {
+    display: inline-block;
+    margin-top: 16px;
+}
+
+a {
+    color: #111;
+}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="title">Resumen de comentarios</div>
+
+        <div class="error" th:if="${error != null}" th:text="${error}">Error</div>
+
+        <div class="summary" th:if="${summary != null}" th:text="${summary}">Resumen</div>
+
+        <a class="back-link" href="/hackernews">&larr; Volver a HackerNews</a>
+        <div>
+            <a th:if="${commentsUrl != null}" th:href="${commentsUrl}">Ver hilo original en Hacker News</a>
+        </div>
+    </div>
+</body>
+</html>

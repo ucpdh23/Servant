@@ -93,6 +93,7 @@ a.item-link:hover {
                         <span th:if="${item.getInteger('commentsCounter') != null}" th:text="${item.getInteger('commentsCounter')} + ' comments'">0 comments</span>
                         <span th:if="${item.getInteger('times') != null}"> — <span th:text="${item.getInteger('times')} + ' times'">0</span></span>
                         <span th:if="${item.getString('commentsUrl') != null}"> — <a th:href="${item.getString('commentsUrl')}" th:text="${item.getString('commentsUrl')}">comments</a></span>
+                        <span th:if="${item.getString('commentsUrl') != null}"> — <a th:href="@{/hackernews/summary(commentsUrl=${item.getString('commentsUrl')})}">Resumen de comentarios</a></span>
                         <div class="item-tags" th:if="${item.getString('tags') != null}" th:text="${item.getString('tags')}">[tags]</div>
                     </div>
                 </div>

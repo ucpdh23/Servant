@@ -14,10 +14,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.sql.*;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 
 public class ProductivityUtils {
 
@@ -222,6 +224,40 @@ public class ProductivityUtils {
         }
 
         return output;
+    }
+
+    /**
+     * Looks up a previously computed summary of a HN discussion's comments, cached by
+     * ProductivityVerticle.Actions.SUMMARIZE_HN_COMMENTS so it isn't recomputed on every request.
+     */
+    public static Optional<String> getCachedSummary(Connection conn, String itemId) {
+        String sql = "SELECT summary FROM hn_comment_summary WHERE item_id = ?";
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, itemId);
+
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    return Optional.ofNullable(rs.getString(1));
+                }
+            }
+        } catch (SQLException e) {
+            LOGGER.warn(e.getMessage(), e);
+        }
+
+        return Optional.empty();
+    }
+
+    public static void saveSummary(Connection conn, String itemId, String summary) {
+        String sql = "INSERT OR REPLACE INTO hn_comment_summary (item_id, summary, created_at) VALUES (?, ?, ?)";
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, itemId);
+            stmt.setString(2, summary);
+            stmt.setString(3, Instant.now().toString());
+
+            stmt.executeUpdate();
+        } catch (SQLException e) {
+            LOGGER.warn(e.getMessage(), e);
+        }
     }
 
     public static String getResult(Message<Object> msg) {
