@@ -185,6 +185,22 @@ public enum Rules {
 			msg -> { return reply(null, OperationUtils.forwarding(msg));},
 			"Add a new item into the shopping list for the grocery. Ex. Item"
 	),
+	SHOW_SHOPPING_HISTORY(ShoppingListVerticle.Actions.GET_HISTORY,
+			isContextFree()
+					.and(messageContains("historial||history"))
+					.and(messageContains("lista")),
+			(tokens, userContext) -> {return null;},
+			msg -> { return reply(null, OperationUtils.forwarding(msg));},
+			"Returns the dates (format yyyyMMddHHmmss) of every past shopping list that has been saved, so one of them can later be fetched with SHOW_SHOPPING_BY_DATE. Ex. historial lista"
+	),
+	SHOW_SHOPPING_BY_DATE(ShoppingListVerticle.Actions.GET_LIST_BY_DATE,
+			isContextFree()
+					.and(messageContains("lista"))
+					.and(messageContains("fecha")),
+			(tokens, userContext) -> {return new ShoppingListDateRequest(findNumber(tokens));},
+			msg -> { return reply(null, OperationUtils.forwarding(msg));},
+			"Returns the items of a past shopping list for a given date, one of the dates returned by SHOW_SHOPPING_HISTORY (format yyyyMMddHHmmss). Ex. lista fecha 20231201120000"
+	),
 
 	HN_TODAYS_ITEMS(ProductivityVerticle.Actions.RESOLVE_TODAY_ITEMS,
 			isContextFree()

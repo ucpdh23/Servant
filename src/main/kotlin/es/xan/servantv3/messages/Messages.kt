@@ -47,6 +47,12 @@ data class OpenChat(var user: String)
  */
 data  class Sensor(var sensor: String)
 
+/**
+ * Identifies a past shopping list by its date (format yyyyMMddHHmmss), as returned by
+ * ShoppingListVerticle.Actions.GET_HISTORY
+ */
+data class ShoppingListDateRequest(var date: String)
+
 
 /**
  *

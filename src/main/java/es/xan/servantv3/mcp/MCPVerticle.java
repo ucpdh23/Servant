@@ -69,6 +69,8 @@ public class MCPVerticle extends AbstractServantVerticle implements McpServerTra
         addTool(asyncServer, Rules.TEMPERATURE_AGGREGATION);
         addTool(asyncServer, Rules.SHOW_SHOPPING);
         addTool(asyncServer, Rules.ADD_TO_SHOPPING_LIST);
+        addTool(asyncServer, Rules.SHOW_SHOPPING_HISTORY);
+        addTool(asyncServer, Rules.SHOW_SHOPPING_BY_DATE);
         addTool(asyncServer, Rules.NEXT_EVENTS);
         addTool(asyncServer, Rules.NOTIFY_BOSS);
 

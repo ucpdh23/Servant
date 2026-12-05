@@ -4,6 +4,7 @@ import es.xan.servantv3.AbstractServantVerticle;
 import es.xan.servantv3.Action;
 import es.xan.servantv3.Constant;
 import es.xan.servantv3.MessageBuilder;
+import es.xan.servantv3.messages.ShoppingListDateRequest;
 import es.xan.servantv3.messages.TextMessage;
 import es.xan.servantv3.whiteboard.WhiteboardVerticle;
 import io.vertx.core.Vertx;
@@ -15,6 +16,7 @@ import io.vertx.core.logging.LoggerFactory;
 import java.io.File;
 import java.io.IOException;
 import java.io.UnsupportedEncodingException;
+import java.util.List;
 
 
 public class ShoppingListVerticle extends AbstractServantVerticle {
@@ -37,6 +39,8 @@ public class ShoppingListVerticle extends AbstractServantVerticle {
         REMOVE_FROM_LIST(TextMessage.class),
         SAVE_ITEM(TextMessage.class),
         GET_LIST(null),
+        GET_HISTORY(null),
+        GET_LIST_BY_DATE(ShoppingListDateRequest.class),
         PRINT_LIST(null),
         END_LIST(null)
         ;
@@ -109,6 +113,31 @@ public class ShoppingListVerticle extends AbstractServantVerticle {
         builderOn.setOk();
         builderOn.setMessage(output);
         msg.reply(builderOn.build());
+    }
+
+    public void get_history( final Message<Object> msg) {
+        List<String> dates = ShoppingListUtils.listDates();
+
+        MessageBuilder.ReplyBuilder builderOn = MessageBuilder.createReply();
+        builderOn.setOk();
+        builderOn.setMessage(dates.isEmpty() ? "No hay listas de la compra guardadas" : String.join("\n", dates));
+        msg.reply(builderOn.build());
+    }
+
+    public void get_list_by_date(ShoppingListDateRequest message, final Message<Object> msg) {
+        try {
+            String output = ShoppingListUtils.listToString(message.getDate(), false);
+
+            MessageBuilder.ReplyBuilder builderOn = MessageBuilder.createReply();
+            builderOn.setOk();
+            builderOn.setMessage(output);
+            msg.reply(builderOn.build());
+        } catch (IOException e) {
+            MessageBuilder.ReplyBuilder builderOn = MessageBuilder.createReply();
+            builderOn.setError();
+            builderOn.setMessage(e.getMessage());
+            msg.reply(builderOn.build());
+        }
     }
 
     public void start_list( final Message<Object> msg) throws IOException {

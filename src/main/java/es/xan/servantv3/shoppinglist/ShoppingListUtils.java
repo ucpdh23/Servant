@@ -29,9 +29,50 @@ public class ShoppingListUtils {
 
 
     public static String listToString(boolean withIndex) throws IOException {
-        String output = "";
+        return format(FileUtils.readLines(currentFile, "utf-8"), withIndex);
+    }
 
-        final List<String> strings = FileUtils.readLines(currentFile, "utf-8");
+    /**
+     * Lists the dates (yyyyMMddHHmmss) of every shopping list saved so far, oldest first.
+     */
+    public static List<String> listDates() {
+        String[] list = container.list();
+        if (list == null) return new ArrayList<>();
+
+        List<String> dates = new ArrayList<>();
+        for (String fileName : list) {
+            if (fileName.endsWith(".txt")) {
+                dates.add(fileName.substring(0, fileName.length() - ".txt".length()));
+            }
+        }
+
+        Collections.sort(dates);
+        return dates;
+    }
+
+    /**
+     * Reads a past shopping list, identified by the date returned by {@link #listDates()}.
+     */
+    public static String listToString(String date, boolean withIndex) throws IOException {
+        File file = resolveFile(date);
+        return format(FileUtils.readLines(file, "utf-8"), withIndex);
+    }
+
+    private static File resolveFile(String date) throws IOException {
+        if (date == null || !date.matches("\\d{14}")) {
+            throw new IOException("Fecha inválida, se espera el formato yyyyMMddHHmmss");
+        }
+
+        File file = new File(container, date + ".txt");
+        if (!file.exists()) {
+            throw new IOException("No existe ninguna lista de la compra para la fecha " + date);
+        }
+
+        return file;
+    }
+
+    private static String format(List<String> strings, boolean withIndex) {
+        String output = "";
 
         for (int i = 0; i < strings.size(); i++) {
             output +=   ((withIndex)? Integer.toString(i + 1) + ". " : "")
