@@ -13,6 +13,7 @@ import es.xan.servantv3.api.*;
 import io.vertx.core.AbstractVerticle;
 import io.vertx.core.AsyncResult;
 import io.vertx.core.Handler;
+import io.vertx.core.eventbus.DeliveryOptions;
 import io.vertx.core.eventbus.EventBus;
 import io.vertx.core.eventbus.Message;
 import io.vertx.core.json.JsonObject;
@@ -314,6 +315,23 @@ public class AbstractServantVerticle extends AbstractVerticle {
 		JsonObject object = builder.build();
 		
 		vertx.eventBus().request(resolveVerticleName(send.getClass().getCanonicalName()), object, replyHandler);
+	}
+
+	/**
+	 * Same as {@link #publishAction(Action, Object, Handler)}, but with a reply timeout other than
+	 * the event bus default (30s) — use it for actions that may legitimately take longer, such as
+	 * one involving several sequential calls to a LLM.
+	 */
+	public void publishAction(Action send, Object item, long timeoutMs, Handler<AsyncResult<Message<Object>>> replyHandler) {
+		ActionBuilder builder = MessageBuilder.createAction();
+		builder.setAction(send.getName());
+		if (item != null)
+			builder.setBean(JsonUtils.toJson(item));
+
+		JsonObject object = builder.build();
+		DeliveryOptions options = new DeliveryOptions().setSendTimeout(timeoutMs);
+
+		vertx.eventBus().request(resolveVerticleName(send.getClass().getCanonicalName()), object, options, replyHandler);
 	}
 
 	private static String resolveVerticleName(String canonicalName) {

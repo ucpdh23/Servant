@@ -9,6 +9,7 @@ import io.vertx.ext.web.Router
 import io.vertx.ext.web.templ.thymeleaf.ThymeleafTemplateEngine
 import org.slf4j.LoggerFactory
 import java.io.File
+import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
 
 
@@ -51,7 +52,9 @@ class HackerNewsController constructor(override val router: Router, var publishe
 		val itemId = matcher.group(1)
 		val engine = ThymeleafTemplateEngine.create(context.vertx())
 
-		publisher.publishAction(ProductivityVerticle.Actions.SUMMARIZE_HN_COMMENTS, HNSummaryRequest(itemId)) { reply ->
+		// Un hilo grande puede necesitar varias llamadas sucesivas al LLM; el timeout por defecto
+		// del event bus (30s) no basta, así que se usa uno más generoso solo para esta acción.
+		publisher.publishAction(ProductivityVerticle.Actions.SUMMARIZE_HN_COMMENTS, HNSummaryRequest(itemId), TimeUnit.MINUTES.toMillis(10)) { reply ->
 			val payload = java.util.HashMap<String, Any>()
 			payload["itemId"] = itemId
 			payload["commentsUrl"] = commentsUrl

@@ -17,6 +17,11 @@ import org.slf4j.LoggerFactory;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.stream.Collectors;
 
 /**
  * Downloads a Hacker News discussion's comments from the Algolia HN API and summarizes them
@@ -37,6 +42,11 @@ public class HNCommentSummaryUtils {
                     .setSocketTimeout(30000)
                     .build())
             .build();
+
+    // Los hilos de nivel superior son independientes entre sí: resumirlos en paralelo (en vez de
+    // uno tras otro) evita que una discusión con muchos hilos tarde tanto que agote el timeout del
+    // caller.
+    private static final ExecutorService THREAD_SUMMARY_EXECUTOR = Executors.newFixedThreadPool(4);
 
     public static JsonObject fetchItemTree(String itemId) throws IOException {
         HttpGet request = new HttpGet(ALGOLIA_ITEM_URL + itemId);
@@ -121,21 +131,48 @@ public class HNCommentSummaryUtils {
 
         if (threadText.length() <= MAX_THREAD_CHARS) {
             return callModel(model, "Este es un hilo de comentarios de la discusión de Hacker News \""
-                    + title + "\". Resume, en español y en pocas frases, las ideas principales y los "
-                    + "puntos de vista expresados en este hilo:\n\n" + threadText);
+                    + title + "\". Resume las ideas principales y los puntos de vista expresados en este "
+                    + "hilo en como máximo 4 bullet points, en español, cada uno de una frase corta "
+                    + "(formato '- descripción breve'), sin introducción ni conclusión:\n\n" + threadText);
         }
 
         List<String> partialSummaries = new ArrayList<>();
         for (String chunk : chunkText(threadText, MAX_THREAD_CHARS)) {
             partialSummaries.add(callModel(model, "Este es un fragmento parcial (no el hilo completo) de "
-                    + "un hilo de comentarios largo de la discusión de Hacker News \"" + title + "\". Resume, "
-                    + "en español, las ideas principales de este fragmento:\n\n" + chunk));
+                    + "un hilo de comentarios largo de la discusión de Hacker News \"" + title + "\". Resume "
+                    + "las ideas principales de este fragmento en como máximo 4 bullet points, en español, "
+                    + "cada uno de una frase corta (formato '- descripción breve'):\n\n" + chunk));
         }
 
         String combined = String.join("\n\n", partialSummaries);
-        return callModel(model, "Estos son los resúmenes parciales de los distintos fragmentos de un mismo "
-                + "hilo de comentarios largo de la discusión de Hacker News \"" + title + "\". Combínalos en un "
-                + "único resumen coherente, en español, sin repetir ideas:\n\n" + combined);
+        return callModel(model, "Estos son los resúmenes parciales (en bullet points) de los distintos "
+                + "fragmentos de un mismo hilo de comentarios largo de la discusión de Hacker News \""
+                + title + "\". Combínalos en como máximo 4 bullet points, en español, cada uno de una frase "
+                + "corta (formato '- descripción breve'), eliminando ideas repetidas:\n\n" + combined);
+    }
+
+    /**
+     * Summarizes every top-level thread of the discussion concurrently (each thread is
+     * independent of the others), instead of one after another, to keep the total wall-clock
+     * time down for discussions with many threads.
+     */
+    public static List<String> summarizeThreadsInParallel(ChatModel model, String title, JsonArray threads) {
+        List<CompletableFuture<String>> futures = new ArrayList<>();
+
+        for (int i = 0; i < threads.size(); i++) {
+            JsonObject threadRoot = threads.getJsonObject(i);
+            if (threadRoot == null) continue;
+
+            futures.add(CompletableFuture.supplyAsync(() -> {
+                String threadText = flattenThread(threadRoot);
+                return StringUtils.isBlank(threadText) ? null : summarizeThread(model, title, threadText);
+            }, THREAD_SUMMARY_EXECUTOR));
+        }
+
+        return futures.stream()
+                .map(CompletableFuture::join)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toList());
     }
 
     /**
@@ -152,9 +189,11 @@ public class HNCommentSummaryUtils {
             combined.append("Hilo ").append(i + 1).append(":\n").append(perThreadSummaries.get(i)).append("\n\n");
         }
 
-        return callModel(model, "Aquí tienes los resúmenes de los distintos hilos de comentarios de la "
-                + "discusión de Hacker News \"" + title + "\". Combínalos en un único resumen de las ideas "
-                + "principales, en español, en formato de lista, evitando repetir puntos entre hilos:\n\n"
+        return callModel(model, "Aquí tienes los resúmenes (en bullet points) de los distintos hilos de "
+                + "comentarios de la discusión de Hacker News \"" + title + "\". Combínalos en un resumen "
+                + "final corto de como máximo 8 bullet points, en español. Cada bullet debe tener el formato "
+                + "'- descripción breve' (una sola frase, sin subpuntos). No repitas ideas entre hilos, no "
+                + "añadas introducción ni conclusión, y no incluyas más texto que la propia lista:\n\n"
                 + combined);
     }
 

@@ -135,19 +135,10 @@ public class ProductivityVerticle extends AbstractServantVerticle {
             JsonObject item = HNCommentSummaryUtils.fetchItemTree(itemId);
             String title = item.getString("title", "esta discusión de Hacker News");
 
-            List<String> perThreadSummaries = new ArrayList<>();
             var children = item.getJsonArray("children");
-            if (children != null) {
-                for (int i = 0; i < children.size(); i++) {
-                    JsonObject threadRoot = children.getJsonObject(i);
-                    if (threadRoot == null) continue;
-
-                    String threadText = HNCommentSummaryUtils.flattenThread(threadRoot);
-                    if (threadText.isBlank()) continue;
-
-                    perThreadSummaries.add(HNCommentSummaryUtils.summarizeThread(this.mSummaryChatModel, title, threadText));
-                }
-            }
+            List<String> perThreadSummaries = children != null
+                    ? HNCommentSummaryUtils.summarizeThreadsInParallel(this.mSummaryChatModel, title, children)
+                    : new ArrayList<>();
 
             String summary = HNCommentSummaryUtils.combineThreadSummaries(this.mSummaryChatModel, title, perThreadSummaries);
             ProductivityUtils.saveSummary(connection, itemId, summary);
