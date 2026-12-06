@@ -13,6 +13,7 @@ import es.xan.servantv3.homeautomation.HomeUtils;
 import es.xan.servantv3.homeautomation.HomeVerticle;
 import es.xan.servantv3.lamp.LampVerticle;
 import es.xan.servantv3.laundry.LaundryVerticle;
+import es.xan.servantv3.matter.MatterVerticle;
 import es.xan.servantv3.messages.*;
 import es.xan.servantv3.modes.SecurityModeVerticle;
 import es.xan.servantv3.outlet.OutletVerticle;
@@ -313,6 +314,39 @@ public enum Rules {
 		"Ex. outlet on"
 		),
 	
+	MATTER_ON(MatterVerticle.Actions.SWITCH_DEVICE,
+			isContextFree()
+				.and(messageStartsWith("matter"))
+				.and(messageContains("on||encender||activar||conectar")),
+			(tokens, userContext) -> {return new MatterSwitchRequest(nextTokenTo("matter").apply(tokens), "on");},
+		msg -> { return reply(null, OperationUtils.forwarding(msg));},
+		"Switches on a Matter device by name (as configured in MatterVerticle). Ex. matter enchufe_salon on"
+		),
+	MATTER_OFF(MatterVerticle.Actions.SWITCH_DEVICE,
+			isContextFree()
+				.and(messageStartsWith("matter"))
+				.and(messageContains("off||apagar||desactivar||desconectar")),
+			(tokens, userContext) -> {return new MatterSwitchRequest(nextTokenTo("matter").apply(tokens), "off");},
+		msg -> { return reply(null, OperationUtils.forwarding(msg));},
+		"Switches off a Matter device by name (as configured in MatterVerticle). Ex. matter enchufe_salon off"
+		),
+	MATTER_STATUS(MatterVerticle.Actions.GET_DEVICE_STATUS,
+			isContextFree()
+				.and(messageStartsWith("matter"))
+				.and(messageContains("estado||status")),
+			(tokens, userContext) -> {return new MatterDeviceRequest(nextTokenTo("matter").apply(tokens));},
+		msg -> { return reply(null, OperationUtils.forwarding(msg));},
+		"Reads the last known on/off state of a Matter device by name. Ex. matter enchufe_salon estado"
+		),
+	MATTER_LIST(MatterVerticle.Actions.LIST_DEVICES,
+			isContextFree()
+				.and(messageContains("matter"))
+				.and(messageContains("dispositivos||devices||lista")),
+			(tokens, userContext) -> {return null;},
+		msg -> { return reply(null, OperationUtils.forwarding(msg));},
+		"Lists the configured Matter devices and their last known on/off state. Ex. matter dispositivos"
+		),
+
 	BOILER_AUTOMATIC_ON(ThermostatVerticle.Actions.AUTOMATIC_MODE,
 			isContextFree()
 				.and(messageContains("boiler||caldera||calefacción||calefaccion"))

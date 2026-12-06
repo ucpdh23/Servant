@@ -1,0 +1,313 @@
+package es.xan.servantv3.matter;
+
+import es.xan.servantv3.AbstractServantVerticle;
+import es.xan.servantv3.Action;
+import es.xan.servantv3.Constant;
+import es.xan.servantv3.MessageBuilder;
+import es.xan.servantv3.messages.MatterDeviceRequest;
+import es.xan.servantv3.messages.MatterSwitchRequest;
+import io.vertx.core.Future;
+import io.vertx.core.Promise;
+import io.vertx.core.Vertx;
+import io.vertx.core.buffer.Buffer;
+import io.vertx.core.eventbus.Message;
+import io.vertx.core.http.HttpClient;
+import io.vertx.core.http.WebSocket;
+import io.vertx.core.json.JsonObject;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
+
+/**
+ * Client for the matter-server (ghcr.io/matter-js/matterjs-server), reached over its WebSocket
+ * API at ws://host:port/ws (python-matter-server compatible), to switch already-commissioned
+ * Matter/Thread devices on/off and read their last known OnOff state.
+ *
+ * Device names (used from Telegram, see Rules.MATTER_*) are resolved against the "devices"
+ * block of this verticle's own config, which maps a short name to the device's Matter nodeId
+ * and endpointId (both visible in the matter-server's own dashboard):
+ *
+ * "MatterVerticle": {
+ *   "host": "localhost",
+ *   "port": 5580,
+ *   "devices": {
+ *     "enchufe_salon": { "nodeId": 1, "endpointId": 1 }
+ *   }
+ * }
+ */
+public class MatterVerticle extends AbstractServantVerticle {
+
+    private static final Logger LOGGER = LoggerFactory.getLogger(MatterVerticle.class);
+
+    // Only "on" is shown in the matter-server docs; "off" is assumed symmetric. If real-world
+    // testing shows otherwise (e.g. "On"/"Off"), only these two constants need to change.
+    private static final String ON_COMMAND = "on";
+    private static final String OFF_COMMAND = "off";
+
+    private static final int ONOFF_CLUSTER_ID = 6;
+    private static final int ONOFF_ATTRIBUTE_ID = 0;
+
+    private static final long COMMAND_TIMEOUT_MS = 10000;
+    private static final long RECONNECT_DELAY_MS = 10000;
+
+    private JsonObject mConfig = new JsonObject();
+    private WebSocket mSocket;
+
+    private final AtomicLong mMessageIdSequence = new AtomicLong();
+    private final Map<String, Promise<JsonObject>> mPending = new ConcurrentHashMap<>();
+
+    // Last known OnOff state per device, keyed by "nodeId/endpointId". Fed only by
+    // attribute_updated events (see handleEvent); starts empty/unknown until the first one
+    // arrives after start_listening.
+    final Map<String, Boolean> mOnOffState = new ConcurrentHashMap<>();
+
+    public MatterVerticle() {
+        super(Constant.MATTER_VERTICLE);
+
+        supportedActions(Actions.values());
+    }
+
+    public enum Actions implements Action {
+        SWITCH_DEVICE(MatterSwitchRequest.class),
+        GET_DEVICE_STATUS(MatterDeviceRequest.class),
+        LIST_DEVICES(null),
+        ;
+
+        private final Class<?> mBeanClass;
+
+        Actions(Class<?> beanClass) {
+            this.mBeanClass = beanClass;
+        }
+
+        @Override
+        public Class<?> getPayloadClass() {
+            return mBeanClass;
+        }
+    }
+
+    @Override
+    public void start() {
+        super.start();
+
+        JsonObject config = Vertx.currentContext().config().getJsonObject("MatterVerticle");
+        if (config != null) {
+            this.mConfig = config;
+            connect();
+        } else {
+            LOGGER.warn("No MatterVerticle configuration found, Matter integration will not be available");
+        }
+
+        LOGGER.info("Started MatterVerticle");
+    }
+
+    private void connect() {
+        String host = mConfig.getString("host", "localhost");
+        int port = mConfig.getInteger("port", 5580);
+
+        HttpClient client = vertx.createHttpClient();
+        client.webSocket(port, host, "/ws")
+                .onSuccess(ws -> {
+                    LOGGER.info("Connected to matter-server at [{}:{}]", host, port);
+                    this.mSocket = ws;
+
+                    ws.handler(this::handleIncoming);
+                    ws.exceptionHandler(err -> LOGGER.warn("matter-server websocket error", err));
+                    ws.closeHandler(v -> {
+                        LOGGER.warn("matter-server connection closed, reconnecting in [{}] ms", RECONNECT_DELAY_MS);
+                        this.mSocket = null;
+                        vertx.setTimer(RECONNECT_DELAY_MS, id -> connect());
+                    });
+
+                    sendCommand("start_listening", null);
+                })
+                .onFailure(err -> {
+                    LOGGER.warn("cannot connect to matter-server at [{}:{}], retrying in [{}] ms", host, port, RECONNECT_DELAY_MS, err);
+                    vertx.setTimer(RECONNECT_DELAY_MS, id -> connect());
+                });
+    }
+
+    private void handleIncoming(Buffer buffer) {
+        JsonObject json;
+        try {
+            json = buffer.toJsonObject();
+        } catch (Exception e) {
+            LOGGER.warn("cannot parse matter-server message [{}]", buffer, e);
+            return;
+        }
+
+        if (json.containsKey("event")) {
+            handleEvent(json);
+        } else if (json.containsKey("message_id")) {
+            handleCommandResponse(json);
+        } else {
+            LOGGER.info("matter-server hello: [{}]", json.encode());
+        }
+    }
+
+    void handleEvent(JsonObject json) {
+        if (!"attribute_updated".equals(json.getString("event"))) {
+            return;
+        }
+
+        var data = json.getJsonArray("data");
+        if (data == null || data.size() < 3) {
+            return;
+        }
+
+        String path = data.getString(1);
+        String[] parts = path.split("/");
+        if (parts.length != 3) {
+            return;
+        }
+
+        int endpointId = Integer.parseInt(parts[0]);
+        int clusterId = Integer.parseInt(parts[1]);
+        int attributeId = Integer.parseInt(parts[2]);
+
+        if (clusterId != ONOFF_CLUSTER_ID || attributeId != ONOFF_ATTRIBUTE_ID) {
+            return;
+        }
+
+        Object value = data.getValue(2);
+        if (!(value instanceof Boolean)) {
+            return;
+        }
+
+        long nodeId = data.getLong(0);
+        mOnOffState.put(nodeId + "/" + endpointId, (Boolean) value);
+    }
+
+    private void handleCommandResponse(JsonObject json) {
+        String messageId = json.getString("message_id");
+        Promise<JsonObject> promise = mPending.remove(messageId);
+        if (promise == null) {
+            return;
+        }
+
+        if (json.containsKey("error_code") || json.containsKey("error")) {
+            promise.tryFail(json.getString("details", "Error desconocido del matter-server"));
+        } else {
+            promise.tryComplete(json.getJsonObject("result", new JsonObject()));
+        }
+    }
+
+    private Future<JsonObject> sendCommand(String command, JsonObject args) {
+        Promise<JsonObject> promise = Promise.promise();
+
+        if (mSocket == null) {
+            promise.fail("No hay conexión con el matter-server");
+            return promise.future();
+        }
+
+        String messageId = String.valueOf(mMessageIdSequence.incrementAndGet());
+        JsonObject request = new JsonObject().put("message_id", messageId).put("command", command);
+        if (args != null) {
+            request.put("args", args);
+        }
+
+        mPending.put(messageId, promise);
+        vertx.setTimer(COMMAND_TIMEOUT_MS, id -> {
+            Promise<JsonObject> timedOut = mPending.remove(messageId);
+            if (timedOut != null) {
+                timedOut.tryFail("Timeout esperando respuesta del matter-server");
+            }
+        });
+
+        mSocket.writeTextMessage(request.encode(), ar -> {
+            if (ar.failed()) {
+                Promise<JsonObject> failed = mPending.remove(messageId);
+                if (failed != null) {
+                    failed.tryFail(ar.cause().getMessage());
+                }
+            }
+        });
+
+        return promise.future();
+    }
+
+    public void switch_device(MatterSwitchRequest request, Message<Object> message) {
+        MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();
+
+        JsonObject device = resolveDevice(request.getDeviceName());
+        if (device == null) {
+            builder.setError();
+            builder.setMessage("Dispositivo matter desconocido: " + request.getDeviceName());
+            message.reply(builder.build());
+            return;
+        }
+
+        boolean on = "on".equalsIgnoreCase(request.getNewStatus());
+        String key = deviceKey(device);
+
+        JsonObject args = new JsonObject()
+                .put("node_id", device.getInteger("nodeId"))
+                .put("endpoint_id", device.getInteger("endpointId"))
+                .put("cluster_id", ONOFF_CLUSTER_ID)
+                .put("command_name", on ? ON_COMMAND : OFF_COMMAND)
+                .put("payload", new JsonObject());
+
+        sendCommand("device_command", args).onComplete(ar -> {
+            if (ar.succeeded()) {
+                mOnOffState.put(key, on);
+                builder.setOk();
+                builder.setMessage(request.getDeviceName() + (on ? " encendido" : " apagado"));
+            } else {
+                builder.setError();
+                builder.setMessage("No se ha podido cambiar el estado de " + request.getDeviceName() + ": " + ar.cause().getMessage());
+            }
+            message.reply(builder.build());
+        });
+    }
+
+    public void get_device_status(MatterDeviceRequest request, Message<Object> message) {
+        MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();
+
+        JsonObject device = resolveDevice(request.getDeviceName());
+        if (device == null) {
+            builder.setError();
+            builder.setMessage("Dispositivo matter desconocido: " + request.getDeviceName());
+            message.reply(builder.build());
+            return;
+        }
+
+        builder.setOk();
+        builder.setMessage(request.getDeviceName() + ": " + describeState(mOnOffState.get(deviceKey(device))));
+
+        message.reply(builder.build());
+    }
+
+    public void list_devices(Message<Object> message) {
+        JsonObject devices = mConfig.getJsonObject("devices", new JsonObject());
+
+        StringBuilder output = new StringBuilder();
+        for (String name : devices.fieldNames()) {
+            JsonObject device = devices.getJsonObject(name);
+            output.append(name).append(": ").append(describeState(mOnOffState.get(deviceKey(device)))).append("\n");
+        }
+
+        MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();
+        builder.setOk();
+        builder.setMessage(output.length() == 0 ? "No hay dispositivos matter configurados" : output.toString());
+
+        message.reply(builder.build());
+    }
+
+    private JsonObject resolveDevice(String deviceName) {
+        if (deviceName == null) {
+            return null;
+        }
+
+        return mConfig.getJsonObject("devices", new JsonObject()).getJsonObject(deviceName);
+    }
+
+    private static String deviceKey(JsonObject device) {
+        return device.getInteger("nodeId") + "/" + device.getInteger("endpointId");
+    }
+
+    private static String describeState(Boolean state) {
+        return state == null ? "desconocido" : (state ? "on" : "off");
+    }
+}

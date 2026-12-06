@@ -12,6 +12,7 @@ import es.xan.servantv3.github.GithubVerticle;
 import es.xan.servantv3.homeautomation.HomeVerticle;
 import es.xan.servantv3.knowledge.KnowledgeVerticle;
 import es.xan.servantv3.lamp.LampVerticle;
+import es.xan.servantv3.matter.MatterVerticle;
 import es.xan.servantv3.laundry.LaundryVerticle;
 import es.xan.servantv3.mcp.MCPVerticle;
 import es.xan.servantv3.modes.NightModeVerticle;
@@ -121,6 +122,7 @@ public class App extends AbstractVerticle {
 			vertx.deployVerticle(OutletVerticle.class.getName(), new DeploymentOptions().setConfig(config));
 			vertx.deployVerticle(LaundryVerticle.class.getName(), new DeploymentOptions().setConfig(config));
 			vertx.deployVerticle(LampVerticle.class.getName(), new DeploymentOptions().setConfig(config));
+			vertx.deployVerticle(MatterVerticle.class.getName(), new DeploymentOptions().setConfig(config));
 			vertx.deployVerticle(CalendarVerticle.class.getName(), new DeploymentOptions().setConfig(config));
 			vertx.deployVerticle(WhiteboardVerticle.class.getName(), new DeploymentOptions().setConfig(config));
 			vertx.deployVerticle(FolderVerticle.class.getName(), new DeploymentOptions().setConfig(config));

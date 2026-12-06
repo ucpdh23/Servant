@@ -86,6 +86,18 @@ data class HNImportanceRequest(var itemId: String, var interesting: Int)
  */
 data class HNSummaryReady(var title: String, var summary: String)
 
+/**
+ * Switches a Matter device (looked up by name against MatterVerticle's config) on or off.
+ * newStatus is "on" or "off". See MatterVerticle.Actions.SWITCH_DEVICE.
+ */
+data class MatterSwitchRequest(var deviceName: String, var newStatus: String)
+
+/**
+ * Reads the last known on/off state of a Matter device by name. See
+ * MatterVerticle.Actions.GET_DEVICE_STATUS.
+ */
+data class MatterDeviceRequest(var deviceName: String)
+
 
 /**
  *

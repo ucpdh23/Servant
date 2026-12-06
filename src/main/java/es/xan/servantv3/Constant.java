@@ -37,6 +37,7 @@ public class Constant {
     public static final String PI_VERTICLE = "pi.verticle";
     public static final String MCP_VERTICLE = "mcp.verticle";
     public static final String BOSSMESSAGE_VERTICLE = "bossmessage.verticle";
+    public static final String MATTER_VERTICLE = "matter.verticle";
 
 
     public static final String EVENT = "event";
