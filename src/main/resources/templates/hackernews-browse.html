@@ -1,0 +1,356 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <title>Buscar noticias - HackerNews</title>
+    <style>
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: sans-serif;
+    padding: 8px;
+    color: #111;
+}
+
+.container {
+    max-width: 900px;
+    margin: 0 auto;
+}
+
+.title {
+    font-size: 20px;
+    font-weight: 600;
+    margin: 8px 0 16px;
+}
+
+a {
+    color: #111;
+}
+
+.back-link {
+    display: inline-block;
+    margin-bottom: 12px;
+    font-size: 13px;
+}
+
+.filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: end;
+    background: #f4f4f4;
+    padding: 10px;
+    border-radius: 4px;
+    margin-bottom: 16px;
+}
+
+.filters label {
+    display: flex;
+    flex-direction: column;
+    font-size: 11px;
+    color: #555;
+    gap: 2px;
+}
+
+.filters input, .filters select {
+    font-size: 13px;
+    padding: 4px;
+}
+
+.filters button {
+    padding: 6px 12px;
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.status {
+    font-size: 12px;
+    color: #555;
+    margin-bottom: 8px;
+}
+
+.item {
+    border-bottom: 1px solid #eee;
+    padding: 10px 0;
+}
+
+.item-title {
+    font-weight: 600;
+    font-size: 14px;
+}
+
+.item-meta {
+    font-size: 12px;
+    color: #444;
+    margin-top: 2px;
+}
+
+.item-tags {
+    font-size: 11px;
+    color: #666;
+    margin-top: 2px;
+}
+
+.item-actions {
+    margin-top: 6px;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    font-size: 12px;
+}
+
+.item-actions input[type=number] {
+    width: 45px;
+    padding: 2px;
+}
+
+.item-actions button {
+    padding: 3px 8px;
+    cursor: pointer;
+}
+
+.item-actions .feedback {
+    color: #666;
+}
+
+.star {
+    color: #c80;
+}
+
+.has-summary {
+    color: #272;
+}
+
+.pagination {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    margin-top: 16px;
+    font-size: 13px;
+}
+
+.pagination button {
+    padding: 4px 10px;
+    cursor: pointer;
+}
+
+.pagination button:disabled {
+    cursor: default;
+    opacity: 0.5;
+}
+    </style>
+</head>
+<body>
+<div class="container">
+    <a class="back-link" href="/hackernews">&larr; Volver al listado diario</a>
+    <div class="title">Buscar noticias</div>
+
+    <div class="filters">
+        <label>Desde <input type="date" id="f-dateFrom"></label>
+        <label>Hasta <input type="date" id="f-dateTo"></label>
+        <label>Tag <input type="text" id="f-tag" placeholder="ai, web..."></label>
+        <label>Ordenar por
+            <select id="f-sortBy">
+                <option value="date">Fecha</option>
+                <option value="comments">Comentarios</option>
+            </select>
+        </label>
+        <label>Dirección
+            <select id="f-sortDir">
+                <option value="desc">Descendente</option>
+                <option value="asc">Ascendente</option>
+            </select>
+        </label>
+        <label>Por página
+            <select id="f-pageSize">
+                <option value="10">10</option>
+                <option value="20" selected>20</option>
+                <option value="50">50</option>
+            </select>
+        </label>
+        <button id="btn-search">Buscar</button>
+    </div>
+
+    <div class="status" id="status"></div>
+    <div id="results"></div>
+
+    <div class="pagination">
+        <button id="btn-prev">&larr; Anterior</button>
+        <span id="page-indicator"></span>
+        <button id="btn-next">Siguiente &rarr;</button>
+    </div>
+</div>
+
+<script>
+(function () {
+    var state = { page: 1 };
+
+    function qs(id) { return document.getElementById(id); }
+
+    function dateToYyyyMMdd(value) {
+        return value ? value.replaceAll('-', '') : '';
+    }
+
+    function buildQuery() {
+        var params = new URLSearchParams();
+        var dateFrom = dateToYyyyMMdd(qs('f-dateFrom').value);
+        var dateTo = dateToYyyyMMdd(qs('f-dateTo').value);
+        var tag = qs('f-tag').value.trim();
+
+        if (dateFrom) params.set('dateFrom', dateFrom);
+        if (dateTo) params.set('dateTo', dateTo);
+        if (tag) params.set('tag', tag);
+        params.set('sortBy', qs('f-sortBy').value);
+        params.set('sortDir', qs('f-sortDir').value);
+        params.set('page', state.page);
+        params.set('pageSize', qs('f-pageSize').value);
+
+        return params.toString();
+    }
+
+    function renderItem(item) {
+        var div = document.createElement('div');
+        div.className = 'item';
+
+        var titleHtml = item.url
+            ? '<a href="' + item.url + '">' + escapeHtml(item.name) + '</a>'
+            : escapeHtml(item.name);
+
+        var metaParts = [];
+        metaParts.push((item.commentsCounter != null ? item.commentsCounter : 0) + ' comentarios');
+        if (item.date) metaParts.push(item.date);
+        if (item.commentsUrl) metaParts.push('<a href="' + item.commentsUrl + '">ver hilo</a>');
+
+        div.innerHTML =
+            '<div class="item-title">' + titleHtml + '</div>' +
+            '<div class="item-meta">' + metaParts.join(' — ') + '</div>' +
+            (item.tags ? '<div class="item-tags">' + escapeHtml(item.tags) + '</div>' : '');
+
+        var actions = document.createElement('div');
+        actions.className = 'item-actions';
+
+        var starLabel = document.createElement('span');
+        starLabel.innerHTML = (item.interesting > 0 ? '<span class="star">⭐ ' + item.interesting + '</span>' : '');
+
+        var importanceInput = document.createElement('input');
+        importanceInput.type = 'number';
+        importanceInput.min = 0;
+        importanceInput.max = 10;
+        importanceInput.value = item.interesting || 0;
+
+        var saveBtn = document.createElement('button');
+        saveBtn.textContent = 'Marcar';
+        var feedback = document.createElement('span');
+        feedback.className = 'feedback';
+
+        saveBtn.addEventListener('click', function () {
+            feedback.textContent = 'Guardando...';
+            fetch('/hackernews/items/' + item.itemId + '/importance', {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ interesting: parseInt(importanceInput.value, 10) || 0 })
+            }).then(function (res) {
+                if (!res.ok) throw new Error('error');
+                feedback.textContent = 'Guardado';
+                starLabel.innerHTML = importanceInput.value > 0 ? '<span class="star">⭐ ' + importanceInput.value + '</span>' : '';
+            }).catch(function () {
+                feedback.textContent = 'Error al guardar';
+            });
+        });
+
+        actions.appendChild(starLabel);
+        actions.appendChild(importanceInput);
+        actions.appendChild(saveBtn);
+
+        if (item.hasSummary) {
+            var readLink = document.createElement('a');
+            readLink.className = 'has-summary';
+            readLink.href = '/hackernews/summary?commentsUrl=' + encodeURIComponent(item.commentsUrl);
+            readLink.textContent = '✅ Ver resumen';
+            actions.appendChild(readLink);
+        } else if (item.itemId) {
+            var genBtn = document.createElement('button');
+            genBtn.textContent = 'Generar resumen';
+            genBtn.addEventListener('click', function () {
+                genBtn.disabled = true;
+                feedback.textContent = 'Encolado, te avisaremos por Telegram...';
+                fetch('/hackernews/items/' + item.itemId + '/summary', { method: 'POST' })
+                    .then(function (res) {
+                        if (!res.ok) throw new Error('error');
+                        return res.json();
+                    })
+                    .then(function (body) {
+                        feedback.textContent = body.message || 'Encolado';
+                    }).catch(function () {
+                        feedback.textContent = 'Error al encolar';
+                        genBtn.disabled = false;
+                    });
+            });
+            actions.appendChild(genBtn);
+        }
+
+        actions.appendChild(feedback);
+        div.appendChild(actions);
+
+        return div;
+    }
+
+    function escapeHtml(text) {
+        var div = document.createElement('div');
+        div.textContent = text == null ? '' : text;
+        return div.innerHTML;
+    }
+
+    function search() {
+        qs('status').textContent = 'Buscando...';
+        fetch('/hackernews/items?' + buildQuery())
+            .then(function (res) {
+                if (!res.ok) throw new Error('error');
+                return res.json();
+            })
+            .then(function (body) {
+                var resultsDiv = qs('results');
+                resultsDiv.innerHTML = '';
+
+                if (!body.items || body.items.length === 0) {
+                    qs('status').textContent = 'Sin resultados';
+                } else {
+                    qs('status').textContent = body.total + ' noticias encontradas';
+                    body.items.forEach(function (item) {
+                        resultsDiv.appendChild(renderItem(item));
+                    });
+                }
+
+                var totalPages = Math.max(1, Math.ceil(body.total / body.pageSize));
+                qs('page-indicator').textContent = 'Página ' + body.page + ' de ' + totalPages;
+                qs('btn-prev').disabled = body.page <= 1;
+                qs('btn-next').disabled = body.page >= totalPages;
+            })
+            .catch(function () {
+                qs('status').textContent = 'Error al buscar';
+            });
+    }
+
+    qs('btn-search').addEventListener('click', function () {
+        state.page = 1;
+        search();
+    });
+
+    qs('btn-prev').addEventListener('click', function () {
+        if (state.page > 1) { state.page--; search(); }
+    });
+
+    qs('btn-next').addEventListener('click', function () {
+        state.page++;
+        search();
+    });
+
+    search();
+})();
+</script>
+</body>
+</html>

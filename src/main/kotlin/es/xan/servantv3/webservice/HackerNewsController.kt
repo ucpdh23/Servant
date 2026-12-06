@@ -34,6 +34,27 @@ class HackerNewsController constructor(override val router: Router, var publishe
 	}
 
 	/**
+	 * GET /hackernews/browse
+	 *
+	 * Página interactiva (filtros, orden, paginación, marcar interesante, pedir resumen) sobre
+	 * GET /hackernews/items. No sustituye a /hackernews, que sigue igual.
+	 */
+	get("/hackernews/browse").handler { context ->
+		val engine = ThymeleafTemplateEngine.create(context.vertx())
+		engine.render(java.util.HashMap<String, Any>(), "templates/hackernews-browse.html") { res ->
+			if (res.succeeded()) {
+				context.response().putHeader("Content-Type", "text/html; charset=utf-8").end(res.result())
+			} else {
+				log.error("cannot render hackernews-browse", res.cause())
+				context.response().apply {
+					statusCode = 500
+					end("Error generando la página de búsqueda")
+				}
+			}
+		}
+	}
+
+	/**
 	 * GET /hackernews/summary?commentsUrl=<HN comments url>
 	 *
 	 * Downloads the comments of that HN discussion, summarizes them with a LLM (caching the
