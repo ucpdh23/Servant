@@ -102,10 +102,10 @@ public class SchemaConverter {
 
     private static String mapType(Class<?> type) {
         if (type == String.class) return "string";
-        if (type == int.class || type == Integer.class) return "int";
-        if (type == long.class || type == Long.class) return "long";
-        if (type == double.class || type == Double.class) return "double";
-        if (type == float.class || type == Float.class) return "float";
+        if (type == int.class || type == Integer.class) return "integer";
+        if (type == long.class || type == Long.class) return "integer";
+        if (type == double.class || type == Double.class) return "number";
+        if (type == float.class || type == Float.class) return "number";
         if (type == boolean.class || type == Boolean.class) return "boolean";
         if (type.isEnum()) return "enum";
         if (type.isArray() || Collection.class.isAssignableFrom(type)) return "array";
