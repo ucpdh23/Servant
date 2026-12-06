@@ -38,6 +38,8 @@ public enum Events implements Event {
 
 	REMOTE_CONTROL(NewStatus.class),
 
+	HN_SUMMARY_READY(HNSummaryReady.class),
+
 	_EVENT_(es.xan.servantv3.messages.Event.class),
 
 	;

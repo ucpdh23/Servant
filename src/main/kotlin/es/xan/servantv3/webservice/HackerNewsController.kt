@@ -1,6 +1,8 @@
 package es.xan.servantv3.webservice
 
 import es.xan.servantv3.Constant
+import es.xan.servantv3.messages.HNImportanceRequest
+import es.xan.servantv3.messages.HNSearchRequest
 import es.xan.servantv3.messages.HNSummaryRequest
 import es.xan.servantv3.productivity.ProductivityVerticle
 import io.vertx.core.http.HttpServerResponse
@@ -80,6 +82,110 @@ class HackerNewsController constructor(override val router: Router, var publishe
 						statusCode = 500
 						end("Error generando la página de resumen")
 					}
+				}
+			}
+		}
+	}
+
+	/**
+	 * GET /hackernews/items?dateFrom=&dateTo=&tag=&sortBy=date|comments&sortDir=asc|desc&page=&pageSize=
+	 *
+	 * Listado dinámico (filtros + orden + paginación) sobre productivity_hn, con itemId,
+	 * hasSummary e interesting añadidos por cada noticia. No afecta a /hackernews.
+	 */
+	get("/hackernews/items").handler { context ->
+		val request = context.request()
+		val searchRequest = HNSearchRequest(
+			dateFrom = request.getParam("dateFrom"),
+			dateTo = request.getParam("dateTo"),
+			tag = request.getParam("tag"),
+			sortBy = request.getParam("sortBy") ?: "date",
+			sortDir = request.getParam("sortDir") ?: "desc",
+			page = request.getParam("page")?.toIntOrNull() ?: 1,
+			pageSize = request.getParam("pageSize")?.toIntOrNull() ?: 20
+		)
+
+		publisher.publishAction(ProductivityVerticle.Actions.SEARCH_ITEMS, searchRequest) { reply ->
+			if (reply.succeeded()) {
+				val replyBody = reply.result().body() as JsonObject
+				context.response().putHeader("Content-Type", "application/json")
+					.end(replyBody.getJsonObject("result").encode())
+			} else {
+				log.error("Error buscando noticias HN", reply.cause())
+				context.response().apply {
+					statusCode = 500
+					putHeader("Content-Type", "application/json")
+					end("""{"error": "Error interno del servidor"}""")
+				}
+			}
+		}
+	}
+
+	/**
+	 * POST /hackernews/items/:itemId/summary
+	 *
+	 * Encola la generación (o recuperación de caché) del resumen de forma asíncrona: responde al
+	 * momento con un ack, y el resumen de verdad llega luego por Telegram (vía Events.HN_SUMMARY_READY,
+	 * ver HomeVerticle.hn_summary_ready).
+	 */
+	post("/hackernews/items/:itemId/summary").handler { context ->
+		val itemId = context.pathParam("itemId")
+
+		publisher.publishAction(ProductivityVerticle.Actions.REQUEST_SUMMARY_ASYNC, HNSummaryRequest(itemId)) { reply ->
+			if (reply.succeeded()) {
+				val replyBody = reply.result().body() as JsonObject
+				if (Constant.REPLY_OK == replyBody.getString("status")) {
+					context.response().apply {
+						statusCode = 202
+						putHeader("Content-Type", "application/json")
+						end(JsonObject().put("message", replyBody.getString("message")).encode())
+					}
+				} else {
+					context.response().apply {
+						statusCode = 500
+						putHeader("Content-Type", "application/json")
+						end(JsonObject().put("error", replyBody.getString("message")).encode())
+					}
+				}
+			} else {
+				log.error("Error encolando resumen para item [{}]", itemId, reply.cause())
+				context.response().apply {
+					statusCode = 500
+					putHeader("Content-Type", "application/json")
+					end("""{"error": "Error interno del servidor"}""")
+				}
+			}
+		}
+	}
+
+	/**
+	 * PUT /hackernews/items/:itemId/importance
+	 *
+	 * Body (JSON): {"interesting": 0..10}
+	 */
+	put("/hackernews/items/:itemId/importance").handler { context ->
+		val itemId = context.pathParam("itemId")
+		val body = context.bodyAsJson
+		val interesting = body?.getInteger("interesting")
+
+		if (interesting == null || interesting < 0 || interesting > 10) {
+			context.response().apply {
+				statusCode = 400
+				putHeader("Content-Type", "application/json")
+				end("""{"error": "El campo 'interesting' es requerido y debe estar entre 0 y 10"}""")
+			}
+			return@handler
+		}
+
+		publisher.publishAction(ProductivityVerticle.Actions.SET_IMPORTANCE, HNImportanceRequest(itemId, interesting)) { reply ->
+			if (reply.succeeded()) {
+				context.response().putHeader("Content-Type", "application/json").end("""{"success": true}""")
+			} else {
+				log.error("Error marcando importancia para item [{}]", itemId, reply.cause())
+				context.response().apply {
+					statusCode = 500
+					putHeader("Content-Type", "application/json")
+					end("""{"error": "Error interno del servidor"}""")
 				}
 			}
 		}

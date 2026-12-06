@@ -73,6 +73,8 @@ public class MCPVerticle extends AbstractServantVerticle implements McpServerTra
         addTool(asyncServer, Rules.SHOW_SHOPPING_BY_DATE);
         addTool(asyncServer, Rules.NEXT_EVENTS);
         addTool(asyncServer, Rules.NOTIFY_BOSS);
+        addTool(asyncServer, Rules.HN_SEARCH);
+        addTool(asyncServer, Rules.HN_GET_SUMMARY);
 
         // asyncServer.addTool(createDummyTool()).doOnSuccess(v -> LOGGER.info("Prompt registered")).subscribe();
 

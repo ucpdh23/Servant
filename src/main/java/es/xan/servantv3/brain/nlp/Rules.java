@@ -210,6 +210,44 @@ public enum Rules {
 			"Ex. hacker news"
 	),
 
+	HN_SEARCH(ProductivityVerticle.Actions.SEARCH_ITEMS,
+			isContextFree()
+					.and(messageStartsWith("noticias")),
+			(tokens, userContext) -> {
+				HNSearchRequest request = new HNSearchRequest();
+
+				if (contains("hoy").test(tokens)) {
+					String today = ProductivityUtils.computeDate(0);
+					request.setDateFrom(today);
+					request.setDateTo(today);
+				} else if (contains("ayer").test(tokens)) {
+					String yesterday = ProductivityUtils.computeDate(1);
+					request.setDateFrom(yesterday);
+					request.setDateTo(yesterday);
+				}
+
+				String tag = nextTokenTo("tag").apply(tokens);
+				if (!tag.isEmpty()) {
+					request.setTag(tag);
+				}
+
+				request.setSortBy(contains("comentarios").test(tokens) ? "comments" : "date");
+
+				return request;
+			},
+			msg -> { return reply(null, ProductivityUtils.getSearchResult(msg));},
+			"Searches/filters/sorts the stored Hacker News items. Ex. noticias, noticias hoy, noticias tag ai, noticias comentarios"
+	),
+
+	HN_GET_SUMMARY(ProductivityVerticle.Actions.GET_SUMMARY_STATUS,
+			isContextFree()
+					.and(messageContains("estado"))
+					.and(messageContains("resumen")),
+			(tokens, userContext) -> {return new HNSummaryRequest(findNumber(tokens));},
+			msg -> { return reply(null, ProductivityUtils.getSummaryStatusResult(msg));},
+			"Reads the cached summary (and interesting mark) of a HN item by its numeric id, without generating a new one. Ex. estado resumen 41002195"
+	),
+
 	PRINT_ACTION(WhiteboardVerticle.Actions.PRINT,
 			isContextFree()
 				.and(messageStartsWith("imprimir")),

@@ -71,7 +71,8 @@ public class HomeVerticle extends AbstractServantVerticle {
 			Events.NO_TEMPERATURE_INFO,  
 			Events.NETWORK_DEVICES_STATUS_UPDATED,
 			Events.LAUNDRY_OFF,
-			Events.WATER_LEAK_STATUS_CHANGED);
+			Events.WATER_LEAK_STATUS_CHANGED,
+			Events.HN_SUMMARY_READY);
 	}
 
 	@SuppressWarnings("unchecked")
@@ -185,6 +186,11 @@ public class HomeVerticle extends AbstractServantVerticle {
 //			publishAction(Actions.NOTIFY_ALL_BOSS, new TextMessageToTheBoss("detectado algo de agua" + status.getStatus()));
 			LOGGER.info("detectado algo de agua [{}]", status.getStatus());
 		}
+	}
+
+	public void hn_summary_ready(final HNSummaryReady payload) {
+		publishAction(Actions.NOTIFY_ALL_BOSS,
+				new TextMessageToTheBoss("📰 " + payload.getTitle() + "\n\n" + payload.getSummary()));
 	}
 
 	public void shutdown_security(final Message<Object> msg) {

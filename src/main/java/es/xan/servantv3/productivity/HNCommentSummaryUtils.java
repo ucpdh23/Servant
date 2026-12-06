@@ -24,6 +24,8 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -47,6 +49,21 @@ public class HNCommentSummaryUtils {
 
     // Package-private (not private) so tests can assert against it directly instead of duplicating the literal.
     static final String SKIP_THREAD_TOKEN = "DESCARTAR_HILO";
+
+    private static final Pattern ITEM_ID_PATTERN = Pattern.compile("id=(\\d+)");
+
+    /**
+     * Extracts the numeric HN item id from a comments URL (absolute or relative), or null if
+     * none is found.
+     */
+    public static String extractItemId(String commentsUrl) {
+        if (commentsUrl == null) {
+            return null;
+        }
+
+        Matcher matcher = ITEM_ID_PATTERN.matcher(commentsUrl);
+        return matcher.find() ? matcher.group(1) : null;
+    }
 
     private static final CloseableHttpClient HTTP_CLIENT = HttpClients.custom()
             .setDefaultRequestConfig(RequestConfig.custom()

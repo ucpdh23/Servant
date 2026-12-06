@@ -1,6 +1,7 @@
 package es.xan.servantv3.productivity;
 
 import es.xan.servantv3.messages.HNData;
+import es.xan.servantv3.messages.HNSearchRequest;
 import es.xan.servantv3.weather.WeatherUtils;
 import io.vertx.core.eventbus.Message;
 import io.vertx.core.json.JsonArray;
@@ -72,7 +73,7 @@ public class ProductivityUtils {
         return output;
     }
 
-    static  String computeDate(int minusDays) {
+    public static  String computeDate(int minusDays) {
         // Get the current date
         LocalDate currentDate = LocalDate.now();
         LocalDate actualDate = currentDate.minusDays(minusDays);
@@ -260,6 +261,140 @@ public class ProductivityUtils {
         }
     }
 
+    /**
+     * How interesting (0-10) a HN item is, see ProductivityVerticle.Actions.SET_IMPORTANCE.
+     * Defaults to 0 when the item has never been marked.
+     */
+    public static int getInteresting(Connection conn, String itemId) {
+        String sql = "SELECT interesting FROM hn_item_flag WHERE item_id = ?";
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, itemId);
+
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt(1);
+                }
+            }
+        } catch (SQLException e) {
+            LOGGER.warn(e.getMessage(), e);
+        }
+
+        return 0;
+    }
+
+    public static void setInteresting(Connection conn, String itemId, int interesting) {
+        int clamped = Math.max(0, Math.min(10, interesting));
+
+        String sql = "INSERT OR REPLACE INTO hn_item_flag (item_id, interesting, updated_at) VALUES (?, ?, ?)";
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            stmt.setString(1, itemId);
+            stmt.setInt(2, clamped);
+            stmt.setString(3, Instant.now().toString());
+
+            stmt.executeUpdate();
+        } catch (SQLException e) {
+            LOGGER.warn(e.getMessage(), e);
+        }
+    }
+
+    private static final java.util.Map<String, String> SORT_COLUMNS = java.util.Map.of(
+            "date", "date",
+            "comments", "comments_counter"
+    );
+
+    /**
+     * Builds the WHERE clause (and its bound values, in order) shared by searchItems and
+     * countItems, from a HNSearchRequest. Never interpolates request values directly into SQL.
+     */
+    private static String buildSearchWhereClause(HNSearchRequest filter, List<Object> params) {
+        StringBuilder where = new StringBuilder();
+
+        if (StringUtils.isNotBlank(filter.getDateFrom()) && StringUtils.isNotBlank(filter.getDateTo())) {
+            where.append(" AND date BETWEEN ? AND ?");
+            params.add(filter.getDateFrom());
+            params.add(filter.getDateTo());
+        } else if (StringUtils.isNotBlank(filter.getDateFrom())) {
+            where.append(" AND date >= ?");
+            params.add(filter.getDateFrom());
+        } else if (StringUtils.isNotBlank(filter.getDateTo())) {
+            where.append(" AND date <= ?");
+            params.add(filter.getDateTo());
+        }
+
+        if (StringUtils.isNotBlank(filter.getTag())) {
+            where.append(" AND tags LIKE ?");
+            params.add("%" + filter.getTag() + "%");
+        }
+
+        return where.toString();
+    }
+
+    /**
+     * Searches productivity_hn with optional date range / tag filters, sorted and paginated.
+     * sortBy/sortDir are resolved against a fixed whitelist before being used in the SQL, so
+     * request values are never interpolated directly into the query.
+     */
+    public static List<HNData> searchItems(Connection conn, HNSearchRequest filter) {
+        List<HNData> output = new ArrayList<>();
+        List<Object> params = new ArrayList<>();
+        String where = buildSearchWhereClause(filter, params);
+
+        String sortColumn = SORT_COLUMNS.getOrDefault(filter.getSortBy(), "date");
+        String sortDir = "asc".equalsIgnoreCase(filter.getSortDir()) ? "ASC" : "DESC";
+
+        int pageSize = filter.getPageSize() > 0 ? filter.getPageSize() : 20;
+        int page = filter.getPage() > 0 ? filter.getPage() : 1;
+
+        String sql = "SELECT url, name, comments_url, comments_counter, tags, date, times FROM productivity_hn"
+                + " WHERE 1=1" + where + " ORDER BY " + sortColumn + " " + sortDir + " LIMIT ? OFFSET ?";
+
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            int index = bindParams(stmt, params);
+            stmt.setInt(index++, pageSize);
+            stmt.setInt(index, (page - 1) * pageSize);
+
+            try (ResultSet rs = stmt.executeQuery()) {
+                while (rs.next()) {
+                    String name = rs.getString(2);
+                    output.add(new HNData(rs.getString(1), name != null ? name : "", rs.getInt(4),
+                            rs.getString(3), rs.getString(5), rs.getString(6), rs.getInt(7)));
+                }
+            }
+        } catch (SQLException e) {
+            LOGGER.warn(e.getMessage(), e);
+        }
+
+        return output;
+    }
+
+    public static int countItems(Connection conn, HNSearchRequest filter) {
+        List<Object> params = new ArrayList<>();
+        String where = buildSearchWhereClause(filter, params);
+        String sql = "SELECT COUNT(*) FROM productivity_hn WHERE 1=1" + where;
+
+        try (PreparedStatement stmt = conn.prepareStatement(sql)) {
+            bindParams(stmt, params);
+
+            try (ResultSet rs = stmt.executeQuery()) {
+                if (rs.next()) {
+                    return rs.getInt(1);
+                }
+            }
+        } catch (SQLException e) {
+            LOGGER.warn(e.getMessage(), e);
+        }
+
+        return 0;
+    }
+
+    private static int bindParams(PreparedStatement stmt, List<Object> params) throws SQLException {
+        int index = 1;
+        for (Object param : params) {
+            stmt.setString(index++, (String) param);
+        }
+        return index;
+    }
+
     public static String getResult(Message<Object> msg) {
         String output = "";
 
@@ -288,5 +423,63 @@ public class ProductivityUtils {
         }
 
         return output;
+    }
+
+    /**
+     * Formats the reply of ProductivityVerticle.Actions.SEARCH_ITEMS for Telegram/NLP, same style
+     * as getResult but reading the paginated {items, page, pageSize, total} shape and including
+     * the hasSummary/interesting markers.
+     */
+    public static String getSearchResult(Message<Object> msg) {
+        final JsonObject response = (JsonObject) msg.body();
+        JsonObject result = response.getJsonObject("result");
+        JsonArray items = result.getJsonArray("items");
+
+        StringBuilder output = new StringBuilder();
+        output.append(items.size()).append(" de ").append(result.getInteger("total")).append(" noticias")
+                .append(" (página ").append(result.getInteger("page")).append(")\n");
+
+        for (Object item : items.getList()) {
+            JsonObject news = (JsonObject) item;
+
+            String name = news.getString("name");
+            String url = news.getString("url");
+            String commentsUrl = news.getString("commentsUrl");
+            Integer commentsCounter = news.getInteger("commentsCounter");
+            String tags = news.getString("tags");
+            boolean hasSummary = Boolean.TRUE.equals(news.getBoolean("hasSummary"));
+            Integer interesting = news.getInteger("interesting");
+
+            output.append("[").append(name).append("](").append(url).append(") [")
+                    .append(commentsCounter).append("](").append(commentsUrl).append(") ").append(tags);
+
+            if (interesting != null && interesting > 0) {
+                output.append(" ⭐").append(interesting);
+            }
+            if (hasSummary) {
+                output.append(" ✅resumen");
+            }
+            output.append("\n");
+        }
+
+        return output.toString();
+    }
+
+    /**
+     * Formats the reply of ProductivityVerticle.Actions.GET_SUMMARY_STATUS for Telegram/NLP.
+     */
+    public static String getSummaryStatusResult(Message<Object> msg) {
+        final JsonObject response = (JsonObject) msg.body();
+        JsonObject result = response.getJsonObject("result");
+
+        boolean hasSummary = Boolean.TRUE.equals(result.getBoolean("hasSummary"));
+        Integer interesting = result.getInteger("interesting");
+        String interestingSuffix = (interesting != null && interesting > 0) ? "\n\n⭐" + interesting : "";
+
+        if (!hasSummary) {
+            return "Todavía no hay resumen generado para esa noticia" + interestingSuffix;
+        }
+
+        return result.getString("summary") + interestingSuffix;
     }
 }

@@ -59,6 +59,33 @@ data class ShoppingListDateRequest(var date: String)
  */
 data class HNSummaryRequest(var itemId: String)
 
+/**
+ * Filters/sort/pagination for searching productivity_hn, see ProductivityVerticle.Actions.SEARCH_ITEMS.
+ * dateFrom/dateTo are in the same yyyyMMdd format as the `date` column. sortBy is "date" or
+ * "comments"; sortDir is "asc" or "desc".
+ */
+data class HNSearchRequest @JvmOverloads constructor(
+    var dateFrom: String? = null,
+    var dateTo: String? = null,
+    var tag: String? = null,
+    var sortBy: String = "date",
+    var sortDir: String = "desc",
+    var page: Int = 1,
+    var pageSize: Int = 20
+)
+
+/**
+ * Sets how interesting (0-10) a HN item is, see ProductivityVerticle.Actions.SET_IMPORTANCE
+ */
+data class HNImportanceRequest(var itemId: String, var interesting: Int)
+
+/**
+ * Published (as an Event, not sent directly) once an on-demand HN comment summary has been
+ * generated or fetched from cache for a REQUEST_SUMMARY_ASYNC call, so HomeVerticle can notify
+ * the masters without ProductivityVerticle knowing anything about Telegram.
+ */
+data class HNSummaryReady(var title: String, var summary: String)
+
 
 /**
  *

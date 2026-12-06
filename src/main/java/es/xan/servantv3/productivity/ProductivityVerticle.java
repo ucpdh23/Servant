@@ -4,6 +4,9 @@ import dev.langchain4j.model.chat.ChatModel;
 import dev.langchain4j.model.openai.OpenAiChatModel;
 import es.xan.servantv3.*;
 import es.xan.servantv3.messages.HNData;
+import es.xan.servantv3.messages.HNImportanceRequest;
+import es.xan.servantv3.messages.HNSearchRequest;
+import es.xan.servantv3.messages.HNSummaryReady;
 import es.xan.servantv3.messages.HNSummaryRequest;
 import io.vertx.core.Vertx;
 import io.vertx.core.eventbus.Message;
@@ -42,6 +45,7 @@ public class ProductivityVerticle extends AbstractServantVerticle {
         try (Statement statement = App.connection.createStatement()) {
             statement.executeUpdate("create table if not exists productivity_hn (url string, name string, comments_counter INTEGER, comments_url string, tags string, date string, times INTEGER)");
             statement.executeUpdate("create table if not exists hn_comment_summary (item_id string primary key, summary string, created_at string)");
+            statement.executeUpdate("create table if not exists hn_item_flag (item_id string primary key, interesting INTEGER default 0, updated_at string)");
         }
     }
 
@@ -70,6 +74,10 @@ public class ProductivityVerticle extends AbstractServantVerticle {
         RESOLVE_YESTERDAY_ITEMS(null),
         RESOLVE_TODAY_ITEMS(null),
         SUMMARIZE_HN_COMMENTS(HNSummaryRequest.class),
+        SEARCH_ITEMS(HNSearchRequest.class),
+        GET_SUMMARY_STATUS(HNSummaryRequest.class),
+        REQUEST_SUMMARY_ASYNC(HNSummaryRequest.class),
+        SET_IMPORTANCE(HNImportanceRequest.class),
         ;
 
         private Class<?> mBeanClass;
@@ -112,17 +120,8 @@ public class ProductivityVerticle extends AbstractServantVerticle {
 
     public void summarize_hn_comments(HNSummaryRequest request, Message<Object> message) {
         String itemId = request.getItemId();
-        Connection connection = App.connection;
 
         MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();
-
-        Optional<String> cached = ProductivityUtils.getCachedSummary(connection, itemId);
-        if (cached.isPresent()) {
-            builder.setOk();
-            builder.setMessage(cached.get());
-            message.reply(builder.build());
-            return;
-        }
 
         if (this.mSummaryChatModel == null) {
             builder.setError();
@@ -132,32 +131,136 @@ public class ProductivityVerticle extends AbstractServantVerticle {
         }
 
         try {
-            JsonObject item = HNCommentSummaryUtils.fetchItemTree(itemId);
-            String title = item.getString("title", "esta discusión de Hacker News");
-
-            var children = item.getJsonArray("children");
-            List<String> perThreadSummaries = children != null
-                    ? HNCommentSummaryUtils.summarizeThreadsInParallel(this.mSummaryChatModel, title, children)
-                    : new ArrayList<>();
-
-            String summary = HNCommentSummaryUtils.combineThreadSummaries(this.mSummaryChatModel, title, perThreadSummaries);
-            List<String> links = children != null ? HNCommentSummaryUtils.extractLinks(children) : new ArrayList<>();
-
-            String summaryWithLinks = links.isEmpty()
-                    ? summary
-                    : summary + "\n\nEnlaces mencionados en los comentarios:\n"
-                        + links.stream().map(link -> "- " + link).collect(Collectors.joining("\n"));
-
-            ProductivityUtils.saveSummary(connection, itemId, summaryWithLinks);
-
             builder.setOk();
-            builder.setMessage(summaryWithLinks);
+            builder.setMessage(getOrGenerateSummary(itemId));
         } catch (Exception e) {
             LOGGER.warn("Error summarizing HN comments for item [{}]", itemId, e);
             builder.setError();
             builder.setMessage("No se ha podido generar el resumen: " + e.getMessage());
         }
 
+        message.reply(builder.build());
+    }
+
+    /**
+     * Returns the cached summary for a HN item, or downloads its comments and generates (and
+     * caches) one if there isn't one yet. Shared by the synchronous SUMMARIZE_HN_COMMENTS (used
+     * by the /hackernews/summary web page) and the fire-and-forget REQUEST_SUMMARY_ASYNC.
+     */
+    private String getOrGenerateSummary(String itemId) throws Exception {
+        Connection connection = App.connection;
+
+        Optional<String> cached = ProductivityUtils.getCachedSummary(connection, itemId);
+        if (cached.isPresent()) {
+            return cached.get();
+        }
+
+        JsonObject item = HNCommentSummaryUtils.fetchItemTree(itemId);
+        String title = item.getString("title", "esta discusión de Hacker News");
+
+        var children = item.getJsonArray("children");
+        List<String> perThreadSummaries = children != null
+                ? HNCommentSummaryUtils.summarizeThreadsInParallel(this.mSummaryChatModel, title, children)
+                : new ArrayList<>();
+
+        String summary = HNCommentSummaryUtils.combineThreadSummaries(this.mSummaryChatModel, title, perThreadSummaries);
+        List<String> links = children != null ? HNCommentSummaryUtils.extractLinks(children) : new ArrayList<>();
+
+        String summaryWithLinks = links.isEmpty()
+                ? summary
+                : summary + "\n\nEnlaces mencionados en los comentarios:\n"
+                    + links.stream().map(link -> "- " + link).collect(Collectors.joining("\n"));
+
+        ProductivityUtils.saveSummary(connection, itemId, summaryWithLinks);
+
+        return summaryWithLinks;
+    }
+
+    public void search_items(HNSearchRequest request, Message<Object> message) {
+        Connection connection = App.connection;
+
+        List<HNData> rows = ProductivityUtils.searchItems(connection, request);
+        int total = ProductivityUtils.countItems(connection, request);
+
+        List<JsonObject> items = rows.stream().map(row -> {
+            JsonObject json = JsonUtils.toJson(row);
+            String itemId = HNCommentSummaryUtils.extractItemId(row.getCommentsUrl());
+
+            boolean hasSummary = itemId != null && ProductivityUtils.getCachedSummary(connection, itemId).isPresent();
+            int interesting = itemId != null ? ProductivityUtils.getInteresting(connection, itemId) : 0;
+
+            json.put("itemId", itemId);
+            json.put("hasSummary", hasSummary);
+            json.put("interesting", interesting);
+            return json;
+        }).collect(Collectors.toList());
+
+        JsonObject result = new JsonObject()
+                .put("items", new io.vertx.core.json.JsonArray(items))
+                .put("page", request.getPage())
+                .put("pageSize", request.getPageSize())
+                .put("total", total);
+
+        MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();
+        builder.setOk();
+        builder.setResult(result);
+
+        message.reply(builder.build());
+    }
+
+    public void get_summary_status(HNSummaryRequest request, Message<Object> message) {
+        Connection connection = App.connection;
+        String itemId = request.getItemId();
+
+        Optional<String> cached = ProductivityUtils.getCachedSummary(connection, itemId);
+        int interesting = ProductivityUtils.getInteresting(connection, itemId);
+
+        JsonObject result = new JsonObject()
+                .put("hasSummary", cached.isPresent())
+                .put("summary", cached.orElse(null))
+                .put("interesting", interesting);
+
+        MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();
+        builder.setOk();
+        builder.setResult(result);
+
+        message.reply(builder.build());
+    }
+
+    public void request_summary_async(HNSummaryRequest request, Message<Object> message) {
+        String itemId = request.getItemId();
+
+        MessageBuilder.ReplyBuilder ack = MessageBuilder.createReply();
+        if (this.mSummaryChatModel == null) {
+            ack.setError();
+            ack.setMessage("El resumen de comentarios no está disponible: falta configuración del modelo LLM");
+            message.reply(ack.build());
+            return;
+        }
+
+        ack.setOk();
+        ack.setMessage("Generación de resumen encolada");
+        message.reply(ack.build());
+
+        // El caller ya tiene su ack; a partir de aquí seguimos trabajando en este mismo hilo
+        // bloqueante y el resultado se entrega vía Event, no como respuesta a este mensaje.
+        try {
+            JsonObject item = HNCommentSummaryUtils.fetchItemTree(itemId);
+            String title = item.getString("title", "esta discusión de Hacker News");
+
+            String summary = getOrGenerateSummary(itemId);
+
+            publishEvent(Events.HN_SUMMARY_READY, new HNSummaryReady(title, summary));
+        } catch (Exception e) {
+            LOGGER.warn("Error generando de forma asíncrona el resumen para el item [{}]", itemId, e);
+        }
+    }
+
+    public void set_importance(HNImportanceRequest request, Message<Object> message) {
+        ProductivityUtils.setInteresting(App.connection, request.getItemId(), request.getInteresting());
+
+        MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();
+        builder.setOk();
         message.reply(builder.build());
     }
 
