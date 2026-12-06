@@ -11,13 +11,16 @@ import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
 import org.apache.http.util.EntityUtils;
 import org.jsoup.Jsoup;
+import org.jsoup.nodes.Element;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -35,6 +38,15 @@ public class HNCommentSummaryUtils {
     private static final String ALGOLIA_ITEM_URL = "https://hn.algolia.com/api/v1/items/";
 
     private static final int MAX_THREAD_CHARS = 12000;
+
+    // Más allá de esta profundidad se deja de bajar por el hilo: acota el tamaño de los hilos muy
+    // anidados y evita que una discusión degenere en un intercambio de réplicas de poco valor.
+    private static final int MAX_DEPTH = 6;
+
+    private static final int MAX_LINKS = 20;
+
+    // Package-private (not private) so tests can assert against it directly instead of duplicating the literal.
+    static final String SKIP_THREAD_TOKEN = "DESCARTAR_HILO";
 
     private static final CloseableHttpClient HTTP_CLIENT = HttpClients.custom()
             .setDefaultRequestConfig(RequestConfig.custom()
@@ -64,9 +76,9 @@ public class HNCommentSummaryUtils {
     }
 
     /**
-     * Flattens a thread (a top-level comment and every reply nested under it) into plain text,
-     * one line per comment, indented by depth. Deleted/dead comments (no text) are skipped, but
-     * their replies are still visited.
+     * Flattens a thread (a top-level comment and every reply nested under it, up to MAX_DEPTH)
+     * into plain text, one line per comment, indented by depth. Deleted/dead comments (no text)
+     * are skipped, but their replies are still visited.
      */
     public static String flattenThread(JsonObject threadRoot) {
         StringBuilder out = new StringBuilder();
@@ -75,6 +87,10 @@ public class HNCommentSummaryUtils {
     }
 
     private static void flattenNode(JsonObject node, int depth, StringBuilder out) {
+        if (depth > MAX_DEPTH) {
+            return;
+        }
+
         String text = node.getString("text");
 
         if (StringUtils.isNotBlank(text)) {
@@ -91,6 +107,50 @@ public class HNCommentSummaryUtils {
                 JsonObject child = children.getJsonObject(i);
                 if (child != null) {
                     flattenNode(child, depth + 1, out);
+                }
+            }
+        }
+    }
+
+    /**
+     * Extracts the (external, deduplicated) links mentioned anywhere in a discussion's comments,
+     * up to MAX_DEPTH and MAX_LINKS, in first-seen order. Purely programmatic (no LLM involved):
+     * just parses the HTML of each comment and reads its anchors.
+     */
+    public static List<String> extractLinks(JsonArray threads) {
+        Set<String> links = new LinkedHashSet<>();
+
+        for (int i = 0; i < threads.size() && links.size() < MAX_LINKS; i++) {
+            JsonObject threadRoot = threads.getJsonObject(i);
+            if (threadRoot != null) {
+                collectLinks(threadRoot, 0, links);
+            }
+        }
+
+        return new ArrayList<>(links);
+    }
+
+    private static void collectLinks(JsonObject node, int depth, Set<String> links) {
+        if (depth > MAX_DEPTH || links.size() >= MAX_LINKS) {
+            return;
+        }
+
+        String text = node.getString("text");
+        if (StringUtils.isNotBlank(text)) {
+            for (Element anchor : Jsoup.parse(text).select("a[href]")) {
+                String href = anchor.attr("href");
+                if (StringUtils.isNotBlank(href) && !href.contains("news.ycombinator.com")) {
+                    links.add(href);
+                }
+            }
+        }
+
+        JsonArray children = node.getJsonArray("children");
+        if (children != null) {
+            for (int i = 0; i < children.size() && links.size() < MAX_LINKS; i++) {
+                JsonObject child = children.getJsonObject(i);
+                if (child != null) {
+                    collectLinks(child, depth + 1, links);
                 }
             }
         }
@@ -123,17 +183,28 @@ public class HNCommentSummaryUtils {
      * Summarizes a single top-level thread. If it is small enough, one LLM call suffices;
      * otherwise it's chunked, each chunk summarized independently, and those partial summaries
      * combined into one summary for the whole thread.
+     *
+     * If the thread is short enough to be judged in one call and its root comment is just a joke
+     * / pun / meme with no substantial content, the whole thread is discarded (returns null) — a
+     * long thread (one that needs chunking) is assumed to have generated real discussion
+     * regardless of its root comment's tone, so this check only applies to the direct case.
      */
     public static String summarizeThread(ChatModel model, String title, String threadText) {
         if (StringUtils.isBlank(threadText)) {
-            return "";
+            return null;
         }
 
         if (threadText.length() <= MAX_THREAD_CHARS) {
-            return callModel(model, "Este es un hilo de comentarios de la discusión de Hacker News \""
-                    + title + "\". Resume las ideas principales y los puntos de vista expresados en este "
-                    + "hilo en como máximo 4 bullet points, en español, cada uno de una frase corta "
-                    + "(formato '- descripción breve'), sin introducción ni conclusión:\n\n" + threadText);
+            String response = callModel(model, "Este es un hilo de comentarios de la discusión de Hacker "
+                    + "News \"" + title + "\". Si el comentario inicial de este hilo es solo una broma, un "
+                    + "juego de palabras o un comentario sin contenido sustancial, y el resto del hilo "
+                    + "tampoco aporta nada relevante a la discusión, responde EXACTAMENTE con la palabra '"
+                    + SKIP_THREAD_TOKEN + "' y nada más. En caso contrario, resume las ideas principales y "
+                    + "los puntos de vista expresados en este hilo en como máximo 4 bullet points, en "
+                    + "español, cada uno de una frase corta (formato '- descripción breve'), sin "
+                    + "introducción ni conclusión:\n\n" + threadText);
+
+            return SKIP_THREAD_TOKEN.equalsIgnoreCase(response.trim()) ? null : response;
         }
 
         List<String> partialSummaries = new ArrayList<>();

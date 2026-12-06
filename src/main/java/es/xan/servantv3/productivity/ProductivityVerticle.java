@@ -141,10 +141,17 @@ public class ProductivityVerticle extends AbstractServantVerticle {
                     : new ArrayList<>();
 
             String summary = HNCommentSummaryUtils.combineThreadSummaries(this.mSummaryChatModel, title, perThreadSummaries);
-            ProductivityUtils.saveSummary(connection, itemId, summary);
+            List<String> links = children != null ? HNCommentSummaryUtils.extractLinks(children) : new ArrayList<>();
+
+            String summaryWithLinks = links.isEmpty()
+                    ? summary
+                    : summary + "\n\nEnlaces mencionados en los comentarios:\n"
+                        + links.stream().map(link -> "- " + link).collect(Collectors.joining("\n"));
+
+            ProductivityUtils.saveSummary(connection, itemId, summaryWithLinks);
 
             builder.setOk();
-            builder.setMessage(summary);
+            builder.setMessage(summaryWithLinks);
         } catch (Exception e) {
             LOGGER.warn("Error summarizing HN comments for item [{}]", itemId, e);
             builder.setError();
