@@ -59,6 +59,38 @@ public class ProductivityUtilsSearchTest {
     }
 
     @Test
+    public void searchItems_acceptsIsoDateFormatTooNotJustYyyyMMdd() {
+        // The chatbot behind the LLM has been observed sending "2026-11-06" for a yyyyMMdd
+        // column, which used to silently match nothing.
+        HNSearchRequest filter = new HNSearchRequest();
+        filter.setDateFrom("2026-01-02");
+        filter.setDateTo("2026-01-03");
+
+        List<HNData> result = ProductivityUtils.searchItems(connection, filter);
+
+        assertEquals(2, result.size());
+    }
+
+    @Test
+    public void searchItems_collapsesTheSameUrlCapturedOnSeveralDaysIntoOneRow() throws SQLException {
+        // A still-trending story gets re-captured every day it stays on the front page, each
+        // time as its own row; a "top N by comments" must not show it more than once.
+        insert("https://a", "AI breakthrough", 9000, "https://news.ycombinator.com/item?id=1", "[ai, research]", "20260102");
+
+        HNSearchRequest filter = new HNSearchRequest();
+        filter.setSortBy("comments");
+
+        List<HNData> result = ProductivityUtils.searchItems(connection, filter);
+
+        long matchingUrlA = result.stream().filter(item -> "https://a".equals(item.getUrl())).count();
+        assertEquals(1, matchingUrlA);
+        assertEquals(9000, result.get(0).getCommentsCounter());
+
+        HNSearchRequest countFilter = new HNSearchRequest();
+        assertEquals(4, ProductivityUtils.countItems(connection, countFilter));
+    }
+
+    @Test
     public void searchItems_filtersByTag() {
         HNSearchRequest filter = new HNSearchRequest();
         filter.setTag("ai");

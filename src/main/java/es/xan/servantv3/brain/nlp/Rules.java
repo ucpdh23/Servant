@@ -237,7 +237,7 @@ public enum Rules {
 				return request;
 			},
 			msg -> { return reply(null, ProductivityUtils.getSearchResult(msg));},
-			"Searches/filters/sorts the stored Hacker News items. Ex. noticias, noticias hoy, noticias tag ai, noticias comentarios"
+			"Searches/filters/sorts the stored Hacker News items. dateFrom/dateTo must be yyyyMMdd (e.g. 20261106), each distinct story appears only once (the date/comment count shown are from its highest-comment-count capture). Ex. noticias, noticias hoy, noticias tag ai, noticias comentarios"
 	),
 
 	HN_GET_SUMMARY(ProductivityVerticle.Actions.GET_SUMMARY_STATUS,

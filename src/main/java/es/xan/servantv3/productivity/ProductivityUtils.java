@@ -306,19 +306,32 @@ public class ProductivityUtils {
      * Builds the WHERE clause (and its bound values, in order) shared by searchItems and
      * countItems, from a HNSearchRequest. Never interpolates request values directly into SQL.
      */
+    /**
+     * The `date` column is stored as yyyyMMdd (see computeDate), but callers (notably the LLM
+     * behind the MCP tool) cannot be relied on to always send that exact format - it has been
+     * observed sending ISO "yyyy-MM-dd" instead, which silently matched nothing. Strip anything
+     * that isn't a digit so both forms (and "yyyy/MM/dd") resolve to the same yyyyMMdd value.
+     */
+    private static String normalizeDate(String date) {
+        return date == null ? null : date.replaceAll("[^0-9]", "");
+    }
+
     private static String buildSearchWhereClause(HNSearchRequest filter, List<Object> params) {
         StringBuilder where = new StringBuilder();
 
-        if (StringUtils.isNotBlank(filter.getDateFrom()) && StringUtils.isNotBlank(filter.getDateTo())) {
+        String dateFrom = normalizeDate(filter.getDateFrom());
+        String dateTo = normalizeDate(filter.getDateTo());
+
+        if (StringUtils.isNotBlank(dateFrom) && StringUtils.isNotBlank(dateTo)) {
             where.append(" AND date BETWEEN ? AND ?");
-            params.add(filter.getDateFrom());
-            params.add(filter.getDateTo());
-        } else if (StringUtils.isNotBlank(filter.getDateFrom())) {
+            params.add(dateFrom);
+            params.add(dateTo);
+        } else if (StringUtils.isNotBlank(dateFrom)) {
             where.append(" AND date >= ?");
-            params.add(filter.getDateFrom());
-        } else if (StringUtils.isNotBlank(filter.getDateTo())) {
+            params.add(dateFrom);
+        } else if (StringUtils.isNotBlank(dateTo)) {
             where.append(" AND date <= ?");
-            params.add(filter.getDateTo());
+            params.add(dateTo);
         }
 
         if (StringUtils.isNotBlank(filter.getTag())) {
@@ -333,6 +346,14 @@ public class ProductivityUtils {
      * Searches productivity_hn with optional date range / tag filters, sorted and paginated.
      * sortBy/sortDir are resolved against a fixed whitelist before being used in the SQL, so
      * request values are never interpolated directly into the query.
+     *
+     * A story that is still trending gets re-captured on every following day as a separate row
+     * (productivity_hn is keyed by (url, date)), which otherwise makes the same story show up
+     * several times - with different comment counts - in something like "top 10 by comments".
+     * GROUP BY url collapses those into one row per story; the single MAX(comments_counter)
+     * aggregate makes SQLite pick every other displayed column (name, tags, date, ...) from
+     * that same highest-comment-count row (documented SQLite behaviour for bare columns next to
+     * a single min()/max() aggregate).
      */
     public static List<HNData> searchItems(Connection conn, HNSearchRequest filter) {
         List<HNData> output = new ArrayList<>();
@@ -345,8 +366,8 @@ public class ProductivityUtils {
         int pageSize = filter.getPageSize() > 0 ? filter.getPageSize() : 20;
         int page = filter.getPage() > 0 ? filter.getPage() : 1;
 
-        String sql = "SELECT url, name, comments_url, comments_counter, tags, date, times FROM productivity_hn"
-                + " WHERE 1=1" + where + " ORDER BY " + sortColumn + " " + sortDir + " LIMIT ? OFFSET ?";
+        String sql = "SELECT url, name, comments_url, MAX(comments_counter) as comments_counter, tags, date, times FROM productivity_hn"
+                + " WHERE 1=1" + where + " GROUP BY url ORDER BY " + sortColumn + " " + sortDir + " LIMIT ? OFFSET ?";
 
         try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             int index = bindParams(stmt, params);
@@ -370,7 +391,7 @@ public class ProductivityUtils {
     public static int countItems(Connection conn, HNSearchRequest filter) {
         List<Object> params = new ArrayList<>();
         String where = buildSearchWhereClause(filter, params);
-        String sql = "SELECT COUNT(*) FROM productivity_hn WHERE 1=1" + where;
+        String sql = "SELECT COUNT(DISTINCT url) FROM productivity_hn WHERE 1=1" + where;
 
         try (PreparedStatement stmt = conn.prepareStatement(sql)) {
             bindParams(stmt, params);
@@ -447,11 +468,13 @@ public class ProductivityUtils {
             String commentsUrl = news.getString("commentsUrl");
             Integer commentsCounter = news.getInteger("commentsCounter");
             String tags = news.getString("tags");
+            String date = news.getString("date");
             boolean hasSummary = Boolean.TRUE.equals(news.getBoolean("hasSummary"));
             Integer interesting = news.getInteger("interesting");
 
             output.append("[").append(name).append("](").append(url).append(") [")
-                    .append(commentsCounter).append("](").append(commentsUrl).append(") ").append(tags);
+                    .append(commentsCounter).append("](").append(commentsUrl).append(") ")
+                    .append(date).append(" ").append(tags);
 
             if (interesting != null && interesting > 0) {
                 output.append(" ⭐").append(interesting);
