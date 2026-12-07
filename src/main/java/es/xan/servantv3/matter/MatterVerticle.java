@@ -2,6 +2,7 @@ package es.xan.servantv3.matter;
 
 import es.xan.servantv3.AbstractServantVerticle;
 import es.xan.servantv3.Action;
+import es.xan.servantv3.App;
 import es.xan.servantv3.Constant;
 import es.xan.servantv3.MessageBuilder;
 import es.xan.servantv3.messages.MatterDeviceRequest;
@@ -17,6 +18,9 @@ import io.vertx.core.json.JsonObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
@@ -64,15 +68,28 @@ public class MatterVerticle extends AbstractServantVerticle {
     // arrives after start_listening.
     final Map<String, Boolean> mOnOffState = new ConcurrentHashMap<>();
 
-    public MatterVerticle() {
+    // Last known value of every other attribute seen, keyed by "nodeId/endpointId/clusterId/attributeId",
+    // for a fast "estado" without touching the database. See MatterUtils for the persisted history.
+    final Map<String, Object> mLastReading = new ConcurrentHashMap<>();
+
+    public MatterVerticle() throws SQLException {
         super(Constant.MATTER_VERTICLE);
 
+        initializeTable();
+
         supportedActions(Actions.values());
+    }
+
+    private void initializeTable() throws SQLException {
+        try (Statement statement = App.connection.createStatement()) {
+            statement.executeUpdate("create table if not exists matter_readings (node_id INTEGER, endpoint_id INTEGER, cluster_id INTEGER, attribute_id INTEGER, value string, timestamp INTEGER)");
+        }
     }
 
     public enum Actions implements Action {
         SWITCH_DEVICE(MatterSwitchRequest.class),
         GET_DEVICE_STATUS(MatterDeviceRequest.class),
+        GET_DEVICE_HISTORY(MatterDeviceRequest.class),
         LIST_DEVICES(null),
         ;
 
@@ -167,17 +184,25 @@ public class MatterVerticle extends AbstractServantVerticle {
         int clusterId = Integer.parseInt(parts[1]);
         int attributeId = Integer.parseInt(parts[2]);
 
-        if (clusterId != ONOFF_CLUSTER_ID || attributeId != ONOFF_ATTRIBUTE_ID) {
-            return;
-        }
-
-        Object value = data.getValue(2);
-        if (!(value instanceof Boolean)) {
-            return;
-        }
-
         long nodeId = data.getLong(0);
-        mOnOffState.put(nodeId + "/" + endpointId, (Boolean) value);
+        Object value = data.getValue(2);
+
+        if (clusterId == ONOFF_CLUSTER_ID && attributeId == ONOFF_ATTRIBUTE_ID) {
+            if (value instanceof Boolean) {
+                mOnOffState.put(nodeId + "/" + endpointId, (Boolean) value);
+            }
+            return;
+        }
+
+        try {
+            mLastReading.put(nodeId + "/" + endpointId + "/" + clusterId + "/" + attributeId, value);
+
+            if (App.connection != null) {
+                MatterUtils.insertReading(App.connection, nodeId, endpointId, clusterId, attributeId, value, System.currentTimeMillis());
+            }
+        } catch (Exception e) {
+            LOGGER.warn("cannot handle matter attribute_updated event [{}]", json.encode(), e);
+        }
     }
 
     private void handleCommandResponse(JsonObject json) {
@@ -273,8 +298,40 @@ public class MatterVerticle extends AbstractServantVerticle {
             return;
         }
 
+        StringBuilder output = new StringBuilder();
+        output.append(request.getDeviceName()).append(": ").append(describeState(mOnOffState.get(deviceKey(device))));
+
+        String prefix = device.getInteger("nodeId") + "/" + device.getInteger("endpointId") + "/";
+        for (Map.Entry<String, Object> entry : mLastReading.entrySet()) {
+            if (!entry.getKey().startsWith(prefix)) {
+                continue;
+            }
+            String[] clusterAndAttribute = entry.getKey().substring(prefix.length()).split("/");
+            output.append("\n").append(MatterUtils.formatReading(
+                    Long.parseLong(clusterAndAttribute[0]), Long.parseLong(clusterAndAttribute[1]), entry.getValue()));
+        }
+
         builder.setOk();
-        builder.setMessage(request.getDeviceName() + ": " + describeState(mOnOffState.get(deviceKey(device))));
+        builder.setMessage(output.toString());
+
+        message.reply(builder.build());
+    }
+
+    public void get_device_history(MatterDeviceRequest request, Message<Object> message) {
+        MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();
+
+        JsonObject device = resolveDevice(request.getDeviceName());
+        if (device == null) {
+            builder.setError();
+            builder.setMessage("Dispositivo matter desconocido: " + request.getDeviceName());
+            message.reply(builder.build());
+            return;
+        }
+
+        List<JsonObject> rows = MatterUtils.queryHistory(App.connection, device.getInteger("nodeId"), device.getInteger("endpointId"), 20);
+
+        builder.setOk();
+        builder.setMessage(MatterUtils.formatHistory(rows));
 
         message.reply(builder.build());
     }
@@ -285,7 +342,14 @@ public class MatterVerticle extends AbstractServantVerticle {
         StringBuilder output = new StringBuilder();
         for (String name : devices.fieldNames()) {
             JsonObject device = devices.getJsonObject(name);
-            output.append(name).append(": ").append(describeState(mOnOffState.get(deviceKey(device)))).append("\n");
+            Boolean onOff = mOnOffState.get(deviceKey(device));
+            String prefix = device.getInteger("nodeId") + "/" + device.getInteger("endpointId") + "/";
+            boolean hasOtherReadings = mLastReading.keySet().stream().anyMatch(k -> k.startsWith(prefix));
+
+            String state = onOff != null ? describeState(onOff)
+                    : hasOtherReadings ? "sensor (ver 'estado')" : describeState(null);
+
+            output.append(name).append(": ").append(state).append("\n");
         }
 
         MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();

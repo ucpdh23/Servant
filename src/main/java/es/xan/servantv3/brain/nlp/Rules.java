@@ -336,7 +336,15 @@ public enum Rules {
 				.and(messageContains("estado||status")),
 			(tokens, userContext) -> {return new MatterDeviceRequest(nextTokenTo("matter").apply(tokens));},
 		msg -> { return reply(null, OperationUtils.forwarding(msg));},
-		"Reads the last known on/off state of a Matter device by name. Ex. matter enchufe_salon estado"
+		"Reads the last known on/off state of a Matter device by name, plus any other known reading (power, energy, air quality, ...) cached for it. Ex. matter enchufe_salon estado"
+		),
+	MATTER_HISTORY(MatterVerticle.Actions.GET_DEVICE_HISTORY,
+			isContextFree()
+				.and(messageStartsWith("matter"))
+				.and(messageContains("historico||histórico||history")),
+			(tokens, userContext) -> {return new MatterDeviceRequest(nextTokenTo("matter").apply(tokens));},
+		msg -> { return reply(null, OperationUtils.forwarding(msg));},
+		"Returns the last readings stored for a Matter device (power, energy, air quality, ...), most recent first. Ex. matter enchufe_salon historico"
 		),
 	MATTER_LIST(MatterVerticle.Actions.LIST_DEVICES,
 			isContextFree()
