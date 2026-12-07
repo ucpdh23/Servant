@@ -231,7 +231,19 @@ public class AbstractServantVerticle extends AbstractVerticle {
 						}
 					}
 				} catch (Exception e) {
-					LOGGER.warn("Action: [{}]", action, e);
+					// Without this, a failing action (bad argument, unexpected device shape, ...)
+					// never calls message.reply(), so the caller - e.g. a Telegram request - just
+					// sits until the event bus' 30s default send timeout, surfacing only a generic
+					// "something weird happened" with no clue of the real cause.
+					Throwable cause = e.getCause() != null ? e.getCause() : e;
+					LOGGER.warn("Action: [{}] in verticle [{}]", action, mVerticleName, cause);
+
+					// Harmless when the caller used send() instead of request() (no one is listening);
+					// what matters is that a caller that IS waiting for a reply gets one.
+					ReplyBuilder builder = MessageBuilder.createReply();
+					builder.setError();
+					builder.setMessage(cause.getClass().getSimpleName() + ": " + cause.getMessage());
+					message.reply(builder.build());
 				}
 			}, res -> {
 				LOGGER.trace("[{}]", res);

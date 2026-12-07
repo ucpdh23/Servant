@@ -364,7 +364,13 @@ public class MatterVerticle extends AbstractServantVerticle {
             return null;
         }
 
-        return mConfig.getJsonObject("devices", new JsonObject()).getJsonObject(deviceName);
+        JsonObject device = mConfig.getJsonObject("devices", new JsonObject()).getJsonObject(deviceName);
+        if (device == null) {
+            LOGGER.warn("matter device [{}] is not configured, known devices: [{}]", deviceName,
+                    mConfig.getJsonObject("devices", new JsonObject()).fieldNames());
+        }
+
+        return device;
     }
 
     private static String deviceKey(JsonObject device) {
