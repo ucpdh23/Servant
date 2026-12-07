@@ -39,6 +39,16 @@ public enum MqttRules {
                 vertx.publishAction(TemperatureVerticle.Actions.SAVE, temperature);
             }
     ),
+    TEMPERATURE_SNTH_1(
+            new TopicPredicate("zigbee2mqtt/SnTH_1"),
+            (message, vertx) -> {
+                Float value = message.payload().toJsonObject().getFloat("temperature");
+                if (value != null) {
+                    Temperature temperature = new Temperature("SnTH_1", value, new Date().getTime());
+                    vertx.publishAction(TemperatureVerticle.Actions.SAVE, temperature);
+                }
+            }
+    ),
     MOVIMIENTO(
             new TopicPredicate("zigbee2mqtt/Movimiento"),
             (message, vertx) -> {
