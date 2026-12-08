@@ -9,6 +9,7 @@ import java.util.function.BiConsumer;
 
 import es.xan.servantv3.AbstractMongoVerticle;
 import es.xan.servantv3.Action;
+import es.xan.servantv3.App;
 import es.xan.servantv3.Constant;
 import es.xan.servantv3.Events;
 import es.xan.servantv3.MessageBuilder;
@@ -17,6 +18,8 @@ import es.xan.servantv3.messages.Aggregation;
 import es.xan.servantv3.messages.Query;
 import es.xan.servantv3.messages.Room;
 import es.xan.servantv3.messages.Temperature;
+import es.xan.servantv3.sensors.SensorReadingUtils;
+import java.sql.SQLException;
 import io.vertx.core.CompositeFuture;
 import io.vertx.core.Future;
 import io.vertx.core.Handler;
@@ -52,9 +55,11 @@ public class TemperatureVerticle extends AbstractMongoVerticle<Temperature> {
 	private static final long MIN_TIME_INTERVAL = 45000L; // 45 seg
 	private static final int MAX_TIME_INTERVAL = 60 * 60 * 1000; // 1 hour
 
-	public TemperatureVerticle() {
+	public TemperatureVerticle() throws SQLException {
 		super(TEMPERATURES_COLLECTION, Constant.TEMPERATURE_VERTICLE);
-		
+
+		SensorReadingUtils.ensureTable(App.connection);
+
 		supportedActions(Actions.values());
 	}
 	
@@ -89,7 +94,16 @@ public class TemperatureVerticle extends AbstractMongoVerticle<Temperature> {
 			
 			Long newTimerId = this.vertx.setTimer(MAX_TIME_INTERVAL, createTimerForRoom(room));
 			this.mTimers.put(room, newTimerId);
-			
+
+			if (App.connection != null) {
+				try {
+					SensorReadingUtils.insertReading(App.connection, room, "temperature",
+							temperature.getTemperature(), "°C", "mqtt", temperature.getTimestamp());
+				} catch (Exception e) {
+					LOGGER.warn("cannot store temperature in the unified sensor_readings table", e);
+				}
+			}
+
 			this.publishEvent(Events.TEMPERATURE_RECEIVED, temperature);
 		};
 	}

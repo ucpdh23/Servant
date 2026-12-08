@@ -1,6 +1,7 @@
 package es.xan.servantv3.matter;
 
 import es.xan.servantv3.App;
+import es.xan.servantv3.sensors.SensorReadingUtils;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import org.junit.After;
@@ -138,6 +139,49 @@ public class MatterVerticleTest {
 
         assertTrue(verticle.mLastReading.isEmpty());
         assertTrue(MatterUtils.queryHistory(App.connection, 1, 1, 10).isEmpty());
+    }
+
+    @Test
+    public void handleEvent_feedsTheUnifiedSensorReadingsTableWhenTheDeviceHasARoomConfigured() throws SQLException {
+        MatterVerticle verticle = newVerticle();
+        verticle.mConfig = new JsonObject().put("devices", new JsonObject()
+                .put("alpstuga", new JsonObject().put("nodeId", 26).put("endpointId", 1).put("room", "cocina")));
+
+        verticle.handleEvent(new JsonObject().put("event", "attribute_updated")
+                .put("data", new JsonArray().add(26).add("1/1037/0").add(650.0)));
+
+        List<JsonObject> series = SensorReadingUtils.querySeries(App.connection, "cocina", "co2", 0L, 10);
+        assertEquals(1, series.size());
+        assertEquals(650.0, series.get(0).getDouble("value"), 0.001);
+        assertEquals("matter", series.get(0).getString("source"));
+    }
+
+    @Test
+    public void handleEvent_doesNotFeedTheUnifiedTableWhenTheDeviceHasNoRoomConfigured() throws SQLException {
+        MatterVerticle verticle = newVerticle();
+        verticle.mConfig = new JsonObject().put("devices", new JsonObject()
+                .put("alpstuga", new JsonObject().put("nodeId", 26).put("endpointId", 1)));
+
+        verticle.handleEvent(new JsonObject().put("event", "attribute_updated")
+                .put("data", new JsonArray().add(26).add("1/1037/0").add(650.0)));
+
+        assertTrue(SensorReadingUtils.querySeries(App.connection, "cocina", "co2", 0L, 10).isEmpty());
+        // matter_readings keeps working as before, regardless of "room" being configured
+        assertEquals(1, MatterUtils.queryHistory(App.connection, 26, 1, 10).size());
+    }
+
+    @Test
+    public void handleEvent_doesNotFeedTheUnifiedTableForAnUncatalogedAttributeEvenWithARoomConfigured() throws SQLException {
+        MatterVerticle verticle = newVerticle();
+        verticle.mConfig = new JsonObject().put("devices", new JsonObject()
+                .put("grillplats", new JsonObject().put("nodeId", 24).put("endpointId", 1).put("room", "salon")));
+
+        // Electrical Power Measurement (cluster 144) is not in the catalog on purpose
+        verticle.handleEvent(new JsonObject().put("event", "attribute_updated")
+                .put("data", new JsonArray().add(24).add("1/144/5").add(23000)));
+
+        assertTrue(SensorReadingUtils.querySeries(App.connection, "salon", "temperature", 0L, 10).isEmpty());
+        assertEquals(1, MatterUtils.queryHistory(App.connection, 24, 1, 10).size());
     }
 
     @Test

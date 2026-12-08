@@ -28,9 +28,9 @@ public class MatterUtils {
     private static final Map<String, AttributeInfo> CATALOG = new HashMap<>();
 
     static {
-        CATALOG.put(key(1026, 0), new AttributeInfo("Temperatura", "°C", 0.01));
-        CATALOG.put(key(1029, 0), new AttributeInfo("Humedad", "%", 0.01));
-        CATALOG.put(key(1037, 0), new AttributeInfo("CO2", "ppm", 1.0));
+        CATALOG.put(key(1026, 0), new AttributeInfo("Temperatura", "temperature", "°C", 0.01));
+        CATALOG.put(key(1029, 0), new AttributeInfo("Humedad", "humidity", "%", 0.01));
+        CATALOG.put(key(1037, 0), new AttributeInfo("CO2", "co2", "ppm", 1.0));
     }
 
     private static String key(long clusterId, long attributeId) {
@@ -39,13 +39,38 @@ public class MatterUtils {
 
     public static String formatReading(long clusterId, long attributeId, Object value) {
         AttributeInfo info = CATALOG.get(key(clusterId, attributeId));
+        Double scaled = scaledValue(clusterId, attributeId, value);
 
-        if (info != null && value instanceof Number) {
-            double scaled = ((Number) value).doubleValue() * info.scale;
+        if (info != null && scaled != null) {
             return info.label + ": " + round(scaled) + " " + info.unit;
         }
 
         return "cluster " + clusterId + "/attr " + attributeId + ": " + value;
+    }
+
+    /**
+     * The real-world value (already scaled, e.g. degrees instead of hundredths of a degree) for
+     * an attribute this catalog knows with confidence, or null when the cluster/attribute isn't
+     * catalogued yet or the raw value isn't numeric - used to feed the unified sensor_readings
+     * table (see SensorReadingUtils) only with readings we can label with a stable metric name.
+     */
+    public static Double scaledValue(long clusterId, long attributeId, Object value) {
+        AttributeInfo info = CATALOG.get(key(clusterId, attributeId));
+        if (info == null || !(value instanceof Number)) {
+            return null;
+        }
+
+        return ((Number) value).doubleValue() * info.scale;
+    }
+
+    public static String metricOf(long clusterId, long attributeId) {
+        AttributeInfo info = CATALOG.get(key(clusterId, attributeId));
+        return info == null ? null : info.metric;
+    }
+
+    public static String unitOf(long clusterId, long attributeId) {
+        AttributeInfo info = CATALOG.get(key(clusterId, attributeId));
+        return info == null ? null : info.unit;
     }
 
     private static double round(double value) {
@@ -125,11 +150,13 @@ public class MatterUtils {
 
     private static class AttributeInfo {
         final String label;
+        final String metric;
         final String unit;
         final double scale;
 
-        AttributeInfo(String label, String unit, double scale) {
+        AttributeInfo(String label, String metric, String unit, double scale) {
             this.label = label;
+            this.metric = metric;
             this.unit = unit;
             this.scale = scale;
         }

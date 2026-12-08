@@ -85,4 +85,36 @@ public class MatterUtilsTest {
 
         assertTrue(output.contains("CO2: 650.0 ppm"));
     }
+
+    @Test
+    public void scaledValue_appliesTheCatalogScaleForAKnownAttribute() {
+        assertEquals(21.5, MatterUtils.scaledValue(1026, 0, 2150), 0.001);
+    }
+
+    @Test
+    public void scaledValue_doesNotScaleWhenTheCatalogScaleIsOne() {
+        assertEquals(650.0, MatterUtils.scaledValue(1037, 0, 650.0), 0.001);
+    }
+
+    @Test
+    public void scaledValue_isNullForAnUncatalogedAttribute() {
+        assertEquals(null, MatterUtils.scaledValue(144, 5, 23000));
+    }
+
+    @Test
+    public void scaledValue_isNullWhenTheRawValueIsNotNumeric() {
+        assertEquals(null, MatterUtils.scaledValue(1037, 0, "not a number"));
+    }
+
+    @Test
+    public void metricOf_returnsTheCatalogSlugForAKnownAttributeAndNullOtherwise() {
+        assertEquals("co2", MatterUtils.metricOf(1037, 0));
+        assertEquals(null, MatterUtils.metricOf(144, 5));
+    }
+
+    @Test
+    public void unitOf_returnsTheCatalogUnitForAKnownAttributeAndNullOtherwise() {
+        assertEquals("°C", MatterUtils.unitOf(1026, 0));
+        assertEquals(null, MatterUtils.unitOf(144, 5));
+    }
 }

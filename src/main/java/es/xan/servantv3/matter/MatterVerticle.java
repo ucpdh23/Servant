@@ -7,6 +7,7 @@ import es.xan.servantv3.Constant;
 import es.xan.servantv3.MessageBuilder;
 import es.xan.servantv3.messages.MatterDeviceRequest;
 import es.xan.servantv3.messages.MatterSwitchRequest;
+import es.xan.servantv3.sensors.SensorReadingUtils;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
 import io.vertx.core.Vertx;
@@ -38,9 +39,14 @@ import java.util.concurrent.atomic.AtomicLong;
  *   "host": "localhost",
  *   "port": 5580,
  *   "devices": {
- *     "enchufe_salon": { "nodeId": 1, "endpointId": 1 }
+ *     "enchufe_salon": { "nodeId": 1, "endpointId": 1 },
+ *     "alpstuga": { "nodeId": 26, "endpointId": 1, "room": "cocina" }
  *   }
  * }
+ *
+ * "room" is optional: when present, any catalogued attribute (see MatterUtils) read from that
+ * device is also written to the shared sensor_readings table (see SensorReadingUtils), so it
+ * can be looked up the same way as RF/Zigbee temperature readings regardless of technology.
  */
 public class MatterVerticle extends AbstractServantVerticle {
 
@@ -57,7 +63,8 @@ public class MatterVerticle extends AbstractServantVerticle {
     private static final long COMMAND_TIMEOUT_MS = 10000;
     private static final long RECONNECT_DELAY_MS = 10000;
 
-    private JsonObject mConfig = new JsonObject();
+    // Package-private so tests can inject a "devices" config directly without going through start().
+    JsonObject mConfig = new JsonObject();
     private WebSocket mSocket;
 
     private final AtomicLong mMessageIdSequence = new AtomicLong();
@@ -76,6 +83,7 @@ public class MatterVerticle extends AbstractServantVerticle {
         super(Constant.MATTER_VERTICLE);
 
         initializeTable();
+        SensorReadingUtils.ensureTable(App.connection);
 
         supportedActions(Actions.values());
     }
@@ -197,12 +205,49 @@ public class MatterVerticle extends AbstractServantVerticle {
         try {
             mLastReading.put(nodeId + "/" + endpointId + "/" + clusterId + "/" + attributeId, value);
 
+            long timestamp = System.currentTimeMillis();
             if (App.connection != null) {
-                MatterUtils.insertReading(App.connection, nodeId, endpointId, clusterId, attributeId, value, System.currentTimeMillis());
+                MatterUtils.insertReading(App.connection, nodeId, endpointId, clusterId, attributeId, value, timestamp);
+                insertIntoSensorReadings(nodeId, endpointId, clusterId, attributeId, value, timestamp);
             }
         } catch (Exception e) {
             LOGGER.warn("cannot handle matter attribute_updated event [{}]", json.encode(), e);
         }
+    }
+
+    /**
+     * Feeds the shared sensor_readings table (see SensorReadingUtils) alongside matter_readings,
+     * but only when both this attribute is catalogued with confidence (MatterUtils.scaledValue)
+     * and the device that produced it has a "room" configured - otherwise a newly added device
+     * without a room yet, or a not-yet-catalogued cluster (e.g. power/energy), still lands in
+     * matter_readings as before without polluting the unified table.
+     */
+    private void insertIntoSensorReadings(long nodeId, int endpointId, long clusterId, long attributeId, Object value, long timestamp) {
+        Double scaled = MatterUtils.scaledValue(clusterId, attributeId, value);
+        if (scaled == null) {
+            return;
+        }
+
+        JsonObject device = findDeviceEntry(nodeId, endpointId);
+        String room = device == null ? null : device.getString("room");
+        if (room == null) {
+            return;
+        }
+
+        String metric = MatterUtils.metricOf(clusterId, attributeId);
+        String unit = MatterUtils.unitOf(clusterId, attributeId);
+        SensorReadingUtils.insertReading(App.connection, room, metric, scaled, unit, "matter", timestamp);
+    }
+
+    private JsonObject findDeviceEntry(long nodeId, int endpointId) {
+        JsonObject devices = mConfig.getJsonObject("devices", new JsonObject());
+        for (String name : devices.fieldNames()) {
+            JsonObject device = devices.getJsonObject(name);
+            if (device.getInteger("nodeId") == nodeId && device.getInteger("endpointId") == endpointId) {
+                return device;
+            }
+        }
+        return null;
     }
 
     void handleCommandResponse(JsonObject json) {
