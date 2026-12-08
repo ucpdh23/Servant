@@ -61,7 +61,7 @@ public class MatterVerticle extends AbstractServantVerticle {
     private WebSocket mSocket;
 
     private final AtomicLong mMessageIdSequence = new AtomicLong();
-    private final Map<String, Promise<JsonObject>> mPending = new ConcurrentHashMap<>();
+    final Map<String, Promise<JsonObject>> mPending = new ConcurrentHashMap<>();
 
     // Last known OnOff state per device, keyed by "nodeId/endpointId". Fed only by
     // attribute_updated events (see handleEvent); starts empty/unknown until the first one
@@ -205,7 +205,7 @@ public class MatterVerticle extends AbstractServantVerticle {
         }
     }
 
-    private void handleCommandResponse(JsonObject json) {
+    void handleCommandResponse(JsonObject json) {
         String messageId = json.getString("message_id");
         Promise<JsonObject> promise = mPending.remove(messageId);
         if (promise == null) {
@@ -214,8 +214,19 @@ public class MatterVerticle extends AbstractServantVerticle {
 
         if (json.containsKey("error_code") || json.containsKey("error")) {
             promise.tryFail(json.getString("details", "Error desconocido del matter-server"));
+            return;
+        }
+
+        // "result"'s exact shape isn't documented for every command (e.g. read_attribute); accept
+        // anything instead of assuming it is always a JsonObject, which would throw on a bare
+        // scalar and leave the caller hanging like the bug fixed in AbstractServantVerticle.
+        Object result = json.getValue("result");
+        if (result instanceof JsonObject) {
+            promise.tryComplete((JsonObject) result);
+        } else if (result == null) {
+            promise.tryComplete(new JsonObject());
         } else {
-            promise.tryComplete(json.getJsonObject("result", new JsonObject()));
+            promise.tryComplete(new JsonObject().put("value", result));
         }
     }
 
@@ -253,6 +264,40 @@ public class MatterVerticle extends AbstractServantVerticle {
         return promise.future();
     }
 
+    /**
+     * Reads one attribute directly from the matter-server (real round trip to the device, not a
+     * cached assumption), using the same "endpoint/cluster/attribute" path format as the
+     * attribute_updated events. The "value" key is how handleCommandResponse wraps a non-object
+     * result.
+     */
+    private Future<Object> readAttribute(JsonObject device, int clusterId, int attributeId) {
+        JsonObject args = new JsonObject()
+                .put("node_id", device.getInteger("nodeId"))
+                .put("attribute_path", device.getInteger("endpointId") + "/" + clusterId + "/" + attributeId);
+
+        Promise<Object> promise = Promise.promise();
+        sendCommand("read_attribute", args).onComplete(ar -> {
+            if (ar.succeeded()) {
+                promise.complete(ar.result().getValue("value"));
+            } else {
+                promise.fail(ar.cause());
+            }
+        });
+        return promise.future();
+    }
+
+    private Future<Boolean> readOnOffState(JsonObject device) {
+        Promise<Boolean> promise = Promise.promise();
+        readAttribute(device, ONOFF_CLUSTER_ID, ONOFF_ATTRIBUTE_ID).onComplete(ar -> {
+            if (ar.succeeded() && ar.result() instanceof Boolean) {
+                promise.complete((Boolean) ar.result());
+            } else {
+                promise.fail(ar.failed() ? ar.cause() : new RuntimeException("respuesta inesperada del matter-server"));
+            }
+        });
+        return promise.future();
+    }
+
     public void switch_device(MatterSwitchRequest request, Message<Object> message) {
         MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();
 
@@ -275,31 +320,59 @@ public class MatterVerticle extends AbstractServantVerticle {
                 .put("payload", new JsonObject());
 
         sendCommand("device_command", args).onComplete(ar -> {
-            if (ar.succeeded()) {
-                mOnOffState.put(key, on);
-                builder.setOk();
-                builder.setMessage(request.getDeviceName() + (on ? " encendido" : " apagado"));
-            } else {
+            if (ar.failed()) {
                 builder.setError();
                 builder.setMessage("No se ha podido cambiar el estado de " + request.getDeviceName() + ": " + ar.cause().getMessage());
+                message.reply(builder.build());
+                return;
             }
-            message.reply(builder.build());
+
+            // The matter-server accepted the command, but that only confirms it was sent, not that
+            // the device actually changed - read the attribute back instead of assuming "on"/"off".
+            readOnOffState(device).onComplete(confirmAr -> {
+                builder.setOk();
+                if (confirmAr.succeeded()) {
+                    mOnOffState.put(key, confirmAr.result());
+                    builder.setMessage(request.getDeviceName() + ": " + describeState(confirmAr.result()));
+                } else {
+                    builder.setMessage(request.getDeviceName() + ": comando enviado, pero no se ha podido confirmar el estado real (" + confirmAr.cause().getMessage() + ")");
+                }
+                message.reply(builder.build());
+            });
         });
     }
 
     public void get_device_status(MatterDeviceRequest request, Message<Object> message) {
-        MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();
-
         JsonObject device = resolveDevice(request.getDeviceName());
         if (device == null) {
+            MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();
             builder.setError();
             builder.setMessage("Dispositivo matter desconocido: " + request.getDeviceName());
             message.reply(builder.build());
             return;
         }
 
+        String key = deviceKey(device);
+        Boolean cached = mOnOffState.get(key);
+        if (cached != null) {
+            replyDeviceStatus(request.getDeviceName(), device, cached, message);
+            return;
+        }
+
+        // Nothing cached yet (no event has arrived since this device was last seen) - read the
+        // real current value instead of reporting "desconocido" just because we haven't been told.
+        readOnOffState(device).onComplete(ar -> {
+            Boolean value = ar.succeeded() ? ar.result() : null;
+            if (value != null) {
+                mOnOffState.put(key, value);
+            }
+            replyDeviceStatus(request.getDeviceName(), device, value, message);
+        });
+    }
+
+    private void replyDeviceStatus(String deviceName, JsonObject device, Boolean onOff, Message<Object> message) {
         StringBuilder output = new StringBuilder();
-        output.append(request.getDeviceName()).append(": ").append(describeState(mOnOffState.get(deviceKey(device))));
+        output.append(deviceName).append(": ").append(describeState(onOff));
 
         String prefix = device.getInteger("nodeId") + "/" + device.getInteger("endpointId") + "/";
         for (Map.Entry<String, Object> entry : mLastReading.entrySet()) {
@@ -311,9 +384,9 @@ public class MatterVerticle extends AbstractServantVerticle {
                     Long.parseLong(clusterAndAttribute[0]), Long.parseLong(clusterAndAttribute[1]), entry.getValue()));
         }
 
+        MessageBuilder.ReplyBuilder builder = MessageBuilder.createReply();
         builder.setOk();
         builder.setMessage(output.toString());
-
         message.reply(builder.build());
     }
 

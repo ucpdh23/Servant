@@ -7,11 +7,13 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 
+import io.vertx.core.Promise;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.util.List;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class MatterVerticleTest {
@@ -136,5 +138,45 @@ public class MatterVerticleTest {
 
         assertTrue(verticle.mLastReading.isEmpty());
         assertTrue(MatterUtils.queryHistory(App.connection, 1, 1, 10).isEmpty());
+    }
+
+    @Test
+    public void handleCommandResponse_passesThroughAnObjectResultUnchanged() throws SQLException {
+        MatterVerticle verticle = newVerticle();
+        Promise<JsonObject> promise = Promise.promise();
+        verticle.mPending.put("1", promise);
+
+        verticle.handleCommandResponse(new JsonObject().put("message_id", "1")
+                .put("result", new JsonObject().put("value", true)));
+
+        assertTrue(promise.future().succeeded());
+        assertEquals(Boolean.TRUE, promise.future().result().getValue("value"));
+    }
+
+    @Test
+    public void handleCommandResponse_wrapsABareScalarResultIntoAValueField() throws SQLException {
+        // read_attribute's result shape isn't documented; a bare boolean/number must not be lost
+        // or throw, unlike device_command's object-shaped result.
+        MatterVerticle verticle = newVerticle();
+        Promise<JsonObject> promise = Promise.promise();
+        verticle.mPending.put("1", promise);
+
+        verticle.handleCommandResponse(new JsonObject().put("message_id", "1").put("result", true));
+
+        assertTrue(promise.future().succeeded());
+        assertEquals(Boolean.TRUE, promise.future().result().getValue("value"));
+    }
+
+    @Test
+    public void handleCommandResponse_failsThePromiseOnAnErrorResponse() throws SQLException {
+        MatterVerticle verticle = newVerticle();
+        Promise<JsonObject> promise = Promise.promise();
+        verticle.mPending.put("1", promise);
+
+        verticle.handleCommandResponse(new JsonObject().put("message_id", "1")
+                .put("error_code", 1).put("details", "Node not reachable"));
+
+        assertTrue(promise.future().failed());
+        assertFalse(promise.future().succeeded());
     }
 }
