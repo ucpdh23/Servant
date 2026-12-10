@@ -40,11 +40,18 @@ import com.google.genai.types.Part;
 import io.reactivex.rxjava3.core.Flowable;
 
 import java.io.File;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 
 public class BrainVerticle extends AbstractServantVerticle {
 
     private static final Logger LOGGER = LoggerFactory.getLogger(BrainVerticle.class);
+
+    // The agent's own instruction is set once at startup and never refreshed for the life of the
+    // process (see create_root_agent), so baking "today" into it would go stale after a day.
+    // Injecting it fresh on every single turn here instead means it is never wrong.
+    private static final DateTimeFormatter NOW_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss");
 
 
     private LlmAgent rootAgent;
@@ -189,7 +196,8 @@ public class BrainVerticle extends AbstractServantVerticle {
         String user = parrotMessage.getUser();
         Session session = this.mSessions.get(user);
 
-        Content userMsg = Content.fromParts(Part.fromText(parrotMessage.getMessage()));
+        String dateContext = "Fecha y hora actual: " + LocalDateTime.now().format(NOW_FORMATTER) + "\n\n";
+        Content userMsg = Content.fromParts(Part.fromText(dateContext + parrotMessage.getMessage()));
         Flowable<Event> eventFlowable = this.runner.runAsync(user, session.id(), userMsg);
 
         MessageBuilder.ReplyBuilder builder = new MessageBuilder.ReplyBuilder();
