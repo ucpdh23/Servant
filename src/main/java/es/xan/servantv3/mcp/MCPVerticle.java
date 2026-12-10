@@ -75,6 +75,7 @@ public class MCPVerticle extends AbstractServantVerticle implements McpServerTra
         addTool(asyncServer, Rules.NOTIFY_BOSS);
         addTool(asyncServer, Rules.HN_SEARCH);
         addTool(asyncServer, Rules.HN_GET_SUMMARY);
+        addTool(asyncServer, Rules.HN_GENERATE_SUMMARY);
 
         // asyncServer.addTool(createDummyTool()).doOnSuccess(v -> LOGGER.info("Prompt registered")).subscribe();
 

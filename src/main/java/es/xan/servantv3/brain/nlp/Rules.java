@@ -248,6 +248,14 @@ public enum Rules {
 			msg -> { return reply(null, ProductivityUtils.getSummaryStatusResult(msg));},
 			"Reads the cached summary (and interesting mark) of a HN item by its numeric id, without generating a new one. Ex. estado resumen 41002195"
 	),
+	HN_GENERATE_SUMMARY(ProductivityVerticle.Actions.REQUEST_SUMMARY_ASYNC,
+			isContextFree()
+					.and(messageContains("genera||generar||crea||crear"))
+					.and(messageContains("resumen")),
+			(tokens, userContext) -> {return new HNSummaryRequest(findNumber(tokens));},
+			msg -> { return reply(null, OperationUtils.forwarding(msg));},
+			"Starts generating a summary of a HN item's comments by its numeric id (or returns instantly if one is already cached - use GET_SUMMARY_STATUS to check first). This only acknowledges the request; the actual summary text is delivered separately, as a follow-up message, once ready (it can take a while for a large discussion). Ex. genera resumen 41002195"
+	),
 
 	PRINT_ACTION(WhiteboardVerticle.Actions.PRINT,
 			isContextFree()
