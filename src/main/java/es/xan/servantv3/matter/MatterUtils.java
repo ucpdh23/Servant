@@ -175,6 +175,20 @@ public class MatterUtils {
         return matches;
     }
 
+    /**
+     * Which OnOff command_name to send for a given requested status: "toggle" is passed through
+     * as-is (the matter-server flips the device's real current state itself), anything else is
+     * mapped to onCommand/offCommand depending on whether it means "on" - pure, so it's testable
+     * without a WebSocket.
+     */
+    public static String resolveOnOffCommand(String requestedStatus, String onCommand, String offCommand, String toggleCommand) {
+        if (toggleCommand.equalsIgnoreCase(requestedStatus)) {
+            return toggleCommand;
+        }
+
+        return "on".equalsIgnoreCase(requestedStatus) ? onCommand : offCommand;
+    }
+
     private static class AttributeInfo {
         final String label;
         final String metric;

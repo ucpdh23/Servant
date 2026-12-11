@@ -48,7 +48,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *   },
  *   "automations": [
  *     { "triggerNodeId": 30, "triggerEndpointId": 3, "triggerClusterId": 59,
- *       "targetDevice": "enchufe_salon", "command": "on" }
+ *       "targetDevice": "enchufe_salon", "command": "toggle" }
  *   ]
  * }
  *
@@ -68,6 +68,7 @@ public class MatterVerticle extends AbstractServantVerticle {
     // testing shows otherwise (e.g. "On"/"Off"), only these two constants need to change.
     private static final String ON_COMMAND = "on";
     private static final String OFF_COMMAND = "off";
+    private static final String TOGGLE_COMMAND = "toggle";
 
     private static final int ONOFF_CLUSTER_ID = 6;
     private static final int ONOFF_ATTRIBUTE_ID = 0;
@@ -414,14 +415,14 @@ public class MatterVerticle extends AbstractServantVerticle {
             return;
         }
 
-        boolean on = "on".equalsIgnoreCase(request.getNewStatus());
         String key = deviceKey(device);
+        String commandName = MatterUtils.resolveOnOffCommand(request.getNewStatus(), ON_COMMAND, OFF_COMMAND, TOGGLE_COMMAND);
 
         JsonObject args = new JsonObject()
                 .put("node_id", device.getInteger("nodeId"))
                 .put("endpoint_id", device.getInteger("endpointId"))
                 .put("cluster_id", ONOFF_CLUSTER_ID)
-                .put("command_name", on ? ON_COMMAND : OFF_COMMAND)
+                .put("command_name", commandName)
                 .put("payload", new JsonObject());
 
         sendCommand("device_command", args).onComplete(ar -> {

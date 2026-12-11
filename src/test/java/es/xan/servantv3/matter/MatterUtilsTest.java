@@ -161,4 +161,18 @@ public class MatterUtilsTest {
         assertEquals(1, matches.size());
         assertEquals("grillplats", matches.get(0).getString("targetDevice"));
     }
+
+    @Test
+    public void resolveOnOffCommand_passesToggleThrough() {
+        assertEquals("toggle", MatterUtils.resolveOnOffCommand("toggle", "on", "off", "toggle"));
+        assertEquals("toggle", MatterUtils.resolveOnOffCommand("TOGGLE", "on", "off", "toggle"));
+    }
+
+    @Test
+    public void resolveOnOffCommand_mapsOnAndAnythingElseToOnOrOffCommand() {
+        assertEquals("on", MatterUtils.resolveOnOffCommand("on", "on", "off", "toggle"));
+        assertEquals("on", MatterUtils.resolveOnOffCommand("ON", "on", "off", "toggle"));
+        assertEquals("off", MatterUtils.resolveOnOffCommand("off", "on", "off", "toggle"));
+        assertEquals("off", MatterUtils.resolveOnOffCommand("anythingElse", "on", "off", "toggle"));
+    }
 }
