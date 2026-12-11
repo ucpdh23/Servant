@@ -1,5 +1,6 @@
 package es.xan.servantv3.matter;
 
+import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import org.junit.After;
 import org.junit.Before;
@@ -116,5 +117,48 @@ public class MatterUtilsTest {
     public void unitOf_returnsTheCatalogUnitForAKnownAttributeAndNullOtherwise() {
         assertEquals("°C", MatterUtils.unitOf(1026, 0));
         assertEquals(null, MatterUtils.unitOf(144, 5));
+    }
+
+    @Test
+    public void findMatchingAutomations_matchesWhenAllThreeTriggerFieldsAreEqual() {
+        JsonArray automations = new JsonArray().add(new JsonObject()
+                .put("triggerNodeId", 30).put("triggerEndpointId", 3).put("triggerClusterId", 59)
+                .put("targetDevice", "grillplats").put("command", "on"));
+
+        List<JsonObject> matches = MatterUtils.findMatchingAutomations(automations, 30, 3, 59);
+
+        assertEquals(1, matches.size());
+        assertEquals("grillplats", matches.get(0).getString("targetDevice"));
+    }
+
+    @Test
+    public void findMatchingAutomations_doesNotMatchWhenAnyFieldDiffers() {
+        JsonArray automations = new JsonArray().add(new JsonObject()
+                .put("triggerNodeId", 30).put("triggerEndpointId", 3).put("triggerClusterId", 59)
+                .put("targetDevice", "grillplats").put("command", "on"));
+
+        assertTrue(MatterUtils.findMatchingAutomations(automations, 31, 3, 59).isEmpty());
+        assertTrue(MatterUtils.findMatchingAutomations(automations, 30, 6, 59).isEmpty());
+        assertTrue(MatterUtils.findMatchingAutomations(automations, 30, 3, 6).isEmpty());
+    }
+
+    @Test
+    public void findMatchingAutomations_returnsEmptyForNullOrEmptyAutomations() {
+        assertTrue(MatterUtils.findMatchingAutomations(null, 30, 3, 59).isEmpty());
+        assertTrue(MatterUtils.findMatchingAutomations(new JsonArray(), 30, 3, 59).isEmpty());
+    }
+
+    @Test
+    public void findMatchingAutomations_returnsOnlyTheEntriesThatMatchAmongSeveral() {
+        JsonArray automations = new JsonArray()
+                .add(new JsonObject().put("triggerNodeId", 30).put("triggerEndpointId", 3).put("triggerClusterId", 59)
+                        .put("targetDevice", "grillplats").put("command", "on"))
+                .add(new JsonObject().put("triggerNodeId", 30).put("triggerEndpointId", 6).put("triggerClusterId", 59)
+                        .put("targetDevice", "otraLampara").put("command", "on"));
+
+        List<JsonObject> matches = MatterUtils.findMatchingAutomations(automations, 30, 3, 59);
+
+        assertEquals(1, matches.size());
+        assertEquals("grillplats", matches.get(0).getString("targetDevice"));
     }
 }

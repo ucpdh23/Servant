@@ -1,6 +1,7 @@
 package es.xan.servantv3.matter;
 
 import io.vertx.core.json.Json;
+import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -146,6 +147,32 @@ public class MatterUtils {
 
     private static String localTimezone(Date date) {
         return new SimpleDateFormat("dd/MM/yyyy HH:mm:ss").format(date);
+    }
+
+    /**
+     * Which configured "automations" (see MatterVerticle's class doc) are triggered by a given
+     * node/endpoint/cluster - pure matching, no I/O, so it's testable without a WebSocket.
+     */
+    public static List<JsonObject> findMatchingAutomations(JsonArray automations, long nodeId, int endpointId, long clusterId) {
+        List<JsonObject> matches = new ArrayList<>();
+        if (automations == null) {
+            return matches;
+        }
+
+        for (int i = 0; i < automations.size(); i++) {
+            JsonObject automation = automations.getJsonObject(i);
+            Integer triggerNodeId = automation.getInteger("triggerNodeId");
+            Integer triggerEndpointId = automation.getInteger("triggerEndpointId");
+            Integer triggerClusterId = automation.getInteger("triggerClusterId");
+
+            if (triggerNodeId != null && triggerNodeId == nodeId
+                    && triggerEndpointId != null && triggerEndpointId == endpointId
+                    && triggerClusterId != null && triggerClusterId == clusterId) {
+                matches.add(automation);
+            }
+        }
+
+        return matches;
     }
 
     private static class AttributeInfo {

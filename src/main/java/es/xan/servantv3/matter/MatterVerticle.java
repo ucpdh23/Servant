@@ -4,9 +4,11 @@ import es.xan.servantv3.AbstractServantVerticle;
 import es.xan.servantv3.Action;
 import es.xan.servantv3.App;
 import es.xan.servantv3.Constant;
+import es.xan.servantv3.Events;
 import es.xan.servantv3.MessageBuilder;
 import es.xan.servantv3.messages.MatterDeviceRequest;
 import es.xan.servantv3.messages.MatterSwitchRequest;
+import es.xan.servantv3.messages.MatterTrigger;
 import es.xan.servantv3.sensors.SensorReadingUtils;
 import io.vertx.core.Future;
 import io.vertx.core.Promise;
@@ -15,6 +17,7 @@ import io.vertx.core.buffer.Buffer;
 import io.vertx.core.eventbus.Message;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -24,6 +27,7 @@ import java.sql.Statement;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 /**
@@ -41,12 +45,20 @@ import java.util.concurrent.atomic.AtomicLong;
  *   "devices": {
  *     "enchufe_salon": { "nodeId": 1, "endpointId": 1 },
  *     "alpstuga": { "nodeId": 26, "endpointId": 1, "room": "cocina" }
- *   }
+ *   },
+ *   "automations": [
+ *     { "triggerNodeId": 30, "triggerEndpointId": 3, "triggerClusterId": 59,
+ *       "targetDevice": "enchufe_salon", "command": "on" }
+ *   ]
  * }
  *
  * "room" is optional: when present, any catalogued attribute (see MatterUtils) read from that
  * device is also written to the shared sensor_readings table (see SensorReadingUtils), so it
  * can be looked up the same way as RF/Zigbee temperature readings regardless of technology.
+ *
+ * "automations" is optional: each entry reacts to an attribute_updated on the given
+ * node/endpoint/cluster (e.g. a Switch-cluster button press) by sending "command" to
+ * "targetDevice" - see Events.MATTER_SWITCH_TRIGGERED and matter_switch_triggered().
  */
 public class MatterVerticle extends AbstractServantVerticle {
 
@@ -59,6 +71,7 @@ public class MatterVerticle extends AbstractServantVerticle {
 
     private static final int ONOFF_CLUSTER_ID = 6;
     private static final int ONOFF_ATTRIBUTE_ID = 0;
+    private static final int SWITCH_CLUSTER_ID = 59;
 
     private static final long COMMAND_TIMEOUT_MS = 10000;
     private static final long RECONNECT_DELAY_MS = 10000;
@@ -79,6 +92,10 @@ public class MatterVerticle extends AbstractServantVerticle {
     // for a fast "estado" without touching the database. See MatterUtils for the persisted history.
     final Map<String, Object> mLastReading = new ConcurrentHashMap<>();
 
+    // Package-private so tests can confirm an automation actually matched and was fired,
+    // without needing a real WebSocket to observe the outcome of the resulting SWITCH_DEVICE.
+    final AtomicInteger mAutomationMatches = new AtomicInteger();
+
     public MatterVerticle() throws SQLException {
         super(Constant.MATTER_VERTICLE);
 
@@ -86,6 +103,7 @@ public class MatterVerticle extends AbstractServantVerticle {
         SensorReadingUtils.ensureTable(App.connection);
 
         supportedActions(Actions.values());
+        supportedEvents(Events.MATTER_SWITCH_TRIGGERED);
     }
 
     private void initializeTable() throws SQLException {
@@ -173,7 +191,12 @@ public class MatterVerticle extends AbstractServantVerticle {
     }
 
     void handleEvent(JsonObject json) {
-        if (!"attribute_updated".equals(json.getString("event"))) {
+        String eventName = json.getString("event");
+        if (!"attribute_updated".equals(eventName)) {
+            // No event other than attribute_updated has been confirmed from this matter-server
+            // yet (e.g. a Switch-cluster button press, IKEA BILRESA, might arrive this way) -
+            // log raw instead of guessing a field shape, until a real one is seen and confirmed.
+            LOGGER.info("matter-server event [{}] (not attribute_updated): [{}]", eventName, json.encode());
             return;
         }
 
@@ -194,6 +217,14 @@ public class MatterVerticle extends AbstractServantVerticle {
 
         long nodeId = data.getLong(0);
         Object value = data.getValue(2);
+
+        if (clusterId == SWITCH_CLUSTER_ID) {
+            // Switch cluster (rotary wheels + buttons, e.g. IKEA BILRESA) isn't catalogued in
+            // MatterUtils and its press semantics aren't confirmed yet - always log raw so a
+            // physical button press can be matched to its real endpoint_id/attribute_id/value.
+            LOGGER.info("matter-server Switch cluster attribute_updated: [{}]", json.encode());
+            publishEvent(Events.MATTER_SWITCH_TRIGGERED, new MatterTrigger(nodeId, endpointId, clusterId));
+        }
 
         if (clusterId == ONOFF_CLUSTER_ID && attributeId == ONOFF_ATTRIBUTE_ID) {
             if (value instanceof Boolean) {
@@ -248,6 +279,35 @@ public class MatterVerticle extends AbstractServantVerticle {
             }
         }
         return null;
+    }
+
+    /**
+     * Reacts to Events.MATTER_SWITCH_TRIGGERED (a raw fact, published for every Switch-cluster
+     * attribute_updated regardless of configuration): looks up which "automations" (see this
+     * class' doc) this node/endpoint/cluster matches, and for each one sends the configured
+     * command to the configured target device, through the very same SWITCH_DEVICE action
+     * Telegram/MCP already use (so it gets the real-state confirmation in switch_device for
+     * free, no new WebSocket logic needed here).
+     */
+    public void matter_switch_triggered(MatterTrigger trigger) {
+        JsonArray automations = mConfig.getJsonArray("automations");
+        List<JsonObject> matches = MatterUtils.findMatchingAutomations(
+                automations, trigger.getNodeId(), trigger.getEndpointId(), trigger.getClusterId());
+
+        for (JsonObject automation : matches) {
+            String targetDevice = automation.getString("targetDevice");
+            String command = automation.getString("command", ON_COMMAND);
+
+            mAutomationMatches.incrementAndGet();
+            LOGGER.info("automation triggered by node [{}]/endpoint [{}]/cluster [{}]: sending [{}] to [{}]",
+                    trigger.getNodeId(), trigger.getEndpointId(), trigger.getClusterId(), command, targetDevice);
+
+            publishAction(Actions.SWITCH_DEVICE, new MatterSwitchRequest(targetDevice, command), ar -> {
+                if (ar.failed()) {
+                    LOGGER.warn("automation could not send [{}] to [{}]", command, targetDevice, ar.cause());
+                }
+            });
+        }
     }
 
     void handleCommandResponse(JsonObject json) {

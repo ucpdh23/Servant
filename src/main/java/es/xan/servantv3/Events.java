@@ -40,6 +40,8 @@ public enum Events implements Event {
 
 	HN_SUMMARY_READY(HNSummaryReady.class),
 
+	MATTER_SWITCH_TRIGGERED(MatterTrigger.class),
+
 	_EVENT_(es.xan.servantv3.messages.Event.class),
 
 	;
