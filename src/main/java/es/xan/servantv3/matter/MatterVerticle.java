@@ -47,7 +47,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *     "alpstuga": { "nodeId": 26, "endpointId": 1, "room": "cocina" }
  *   },
  *   "automations": [
- *     { "triggerNodeId": 30, "triggerEndpointId": 3, "triggerClusterId": 59,
+ *     { "triggerNodeId": 30, "triggerEndpointId": 6, "triggerClusterId": 59,
  *       "targetDevice": "enchufe_salon", "command": "toggle" }
  *   ]
  * }
@@ -73,6 +73,9 @@ public class MatterVerticle extends AbstractServantVerticle {
     private static final int ONOFF_CLUSTER_ID = 6;
     private static final int ONOFF_ATTRIBUTE_ID = 0;
     private static final int SWITCH_CLUSTER_ID = 59;
+    // Confirmed from a real BILRESA button press: CurrentPosition (attribute 1) goes 0 -> 1 on
+    // press and back 1 -> 0 on release, both as ordinary attribute_updated events.
+    private static final int SWITCH_CURRENT_POSITION_ATTRIBUTE_ID = 1;
 
     private static final long COMMAND_TIMEOUT_MS = 10000;
     private static final long RECONNECT_DELAY_MS = 10000;
@@ -221,10 +224,16 @@ public class MatterVerticle extends AbstractServantVerticle {
 
         if (clusterId == SWITCH_CLUSTER_ID) {
             // Switch cluster (rotary wheels + buttons, e.g. IKEA BILRESA) isn't catalogued in
-            // MatterUtils and its press semantics aren't confirmed yet - always log raw so a
-            // physical button press can be matched to its real endpoint_id/attribute_id/value.
+            // MatterUtils - always log raw so any other switch's real endpoint_id/attribute_id
+            // can be confirmed too.
             LOGGER.info("matter-server Switch cluster attribute_updated: [{}]", json.encode());
-            publishEvent(Events.MATTER_SWITCH_TRIGGERED, new MatterTrigger(nodeId, endpointId, clusterId));
+
+            // Only the press edge (CurrentPosition going to a non-zero position) should trigger
+            // an automation - the matching release (going back to 0) must not re-trigger it,
+            // or e.g. a "toggle" automation would silently cancel itself on every press.
+            if (attributeId == SWITCH_CURRENT_POSITION_ATTRIBUTE_ID && MatterUtils.isSwitchPressed(value)) {
+                publishEvent(Events.MATTER_SWITCH_TRIGGERED, new MatterTrigger(nodeId, endpointId, clusterId));
+            }
         }
 
         if (clusterId == ONOFF_CLUSTER_ID && attributeId == ONOFF_ATTRIBUTE_ID) {

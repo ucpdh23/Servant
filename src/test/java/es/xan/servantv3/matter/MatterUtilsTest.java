@@ -175,4 +175,13 @@ public class MatterUtilsTest {
         assertEquals("off", MatterUtils.resolveOnOffCommand("off", "on", "off", "toggle"));
         assertEquals("off", MatterUtils.resolveOnOffCommand("anythingElse", "on", "off", "toggle"));
     }
+
+    @Test
+    public void isSwitchPressed_isTrueOnlyForANonZeroPosition() {
+        assertTrue(MatterUtils.isSwitchPressed(1));
+        assertTrue(MatterUtils.isSwitchPressed(2));
+        assertEquals(false, MatterUtils.isSwitchPressed(0));
+        assertEquals(false, MatterUtils.isSwitchPressed(null));
+        assertEquals(false, MatterUtils.isSwitchPressed("1"));
+    }
 }

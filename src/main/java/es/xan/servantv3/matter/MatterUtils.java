@@ -189,6 +189,16 @@ public class MatterUtils {
         return "on".equalsIgnoreCase(requestedStatus) ? onCommand : offCommand;
     }
 
+    /**
+     * Whether a Switch cluster's CurrentPosition value means "pressed" (confirmed from a real
+     * IKEA BILRESA button: CurrentPosition goes 0 -&gt; 1 on press, back 1 -&gt; 0 on release, both
+     * as plain attribute_updated events) - pure, so the press/release edge can be tested without
+     * a WebSocket.
+     */
+    public static boolean isSwitchPressed(Object currentPositionValue) {
+        return currentPositionValue instanceof Number && ((Number) currentPositionValue).intValue() != 0;
+    }
+
     private static class AttributeInfo {
         final String label;
         final String metric;
