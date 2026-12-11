@@ -99,10 +99,9 @@ data class MatterSwitchRequest(var deviceName: String, var newStatus: String)
 data class MatterDeviceRequest(var deviceName: String)
 
 /**
- * A raw fact: this Matter node/endpoint/cluster changed. Published whenever MatterVerticle
- * sees an attribute_updated event for a cluster it doesn't otherwise handle (e.g. Switch, 59),
- * regardless of whether anything is configured to react to it. See
- * Events.MATTER_SWITCH_TRIGGERED and MatterVerticle.matter_switch_triggered.
+ * A raw fact: this Matter Switch-cluster button was pressed (an InitialPress node_event, see
+ * MatterVerticle.handleNodeEvent). Published regardless of whether anything is configured to
+ * react to it. See Events.MATTER_SWITCH_TRIGGERED and MatterVerticle.matter_switch_triggered.
  */
 data class MatterTrigger(var nodeId: Long, var endpointId: Int, var clusterId: Long)
 

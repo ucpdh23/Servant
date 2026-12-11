@@ -4,6 +4,7 @@ import es.xan.servantv3.App;
 import io.vertx.core.Vertx;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
+import io.vertx.ext.unit.Async;
 import io.vertx.ext.unit.TestContext;
 import io.vertx.ext.unit.junit.VertxUnitRunner;
 import org.junit.After;
@@ -28,6 +29,9 @@ import java.sql.SQLException;
 @RunWith(VertxUnitRunner.class)
 public class MatterVerticleAutomationTest {
 
+    private static final int INITIAL_PRESS = 1;
+    private static final int SHORT_RELEASE = 3;
+
     private Vertx vertx;
     private MatterVerticle verticle;
 
@@ -40,7 +44,7 @@ public class MatterVerticleAutomationTest {
         this.verticle.mConfig = new JsonObject()
                 .put("devices", new JsonObject().put("grillplats", new JsonObject().put("nodeId", 24).put("endpointId", 1)))
                 .put("automations", new JsonArray().add(new JsonObject()
-                        .put("triggerNodeId", 30).put("triggerEndpointId", 6).put("triggerClusterId", 59)
+                        .put("triggerNodeId", 30).put("triggerClusterId", 59)
                         .put("targetDevice", "grillplats").put("command", "toggle")));
 
         vertx.deployVerticle(verticle, context.asyncAssertSuccess());
@@ -52,30 +56,48 @@ public class MatterVerticleAutomationTest {
         App.connection.close();
     }
 
-    @Test
-    public void handleEvent_matchingSwitchPressFiresTheConfiguredAutomation(TestContext context) {
-        io.vertx.ext.unit.Async async = context.async();
+    private static JsonObject nodeEvent(long nodeId, int endpointId, int clusterId, int eventId) {
+        return new JsonObject().put("event", "node_event")
+                .put("data", new JsonObject()
+                        .put("node_id", nodeId).put("endpoint_id", endpointId)
+                        .put("cluster_id", clusterId).put("event_id", eventId));
+    }
 
-        // Real shape confirmed from a BILRESA button press: CurrentPosition (attribute 1) -> 1
-        verticle.handleEvent(new JsonObject().put("event", "attribute_updated")
-                .put("data", new JsonArray().add(30).add("6/59/1").add(1)));
+    @Test
+    public void handleEvent_initialPressFiresTheConfiguredAutomation(TestContext context) {
+        Async async = context.async();
+
+        verticle.handleEvent(nodeEvent(30, 6, 59, INITIAL_PRESS));
 
         vertx.setTimer(500, id -> {
             context.assertEquals(1, verticle.mAutomationMatches.get());
+            async.complete();
+        });
+    }
+
+    @Test
+    public void handleEvent_anyButtonEndpointOnTheSameNodeFiresIt(TestContext context) {
+        Async async = context.async();
+
+        // The BILRESA has 3 identical buttons, one per endpoint (3, 6, 9) - all should trigger
+        // since this automation has no triggerEndpointId.
+        verticle.handleEvent(nodeEvent(30, 3, 59, INITIAL_PRESS));
+        verticle.handleEvent(nodeEvent(30, 9, 59, INITIAL_PRESS));
+
+        vertx.setTimer(500, id -> {
+            context.assertEquals(2, verticle.mAutomationMatches.get());
             async.complete();
         });
     }
 
     @Test
     public void handleEvent_releaseAfterAPressDoesNotFireAgain(TestContext context) {
-        io.vertx.ext.unit.Async async = context.async();
+        Async async = context.async();
 
-        // Real sequence confirmed from a BILRESA button press: CurrentPosition 0 -> 1 (press),
-        // then 1 -> 0 (release) - only the press edge must trigger the automation.
-        verticle.handleEvent(new JsonObject().put("event", "attribute_updated")
-                .put("data", new JsonArray().add(30).add("6/59/1").add(1)));
-        verticle.handleEvent(new JsonObject().put("event", "attribute_updated")
-                .put("data", new JsonArray().add(30).add("6/59/1").add(0)));
+        // Real sequence confirmed from a BILRESA button press: InitialPress, then ShortRelease -
+        // only InitialPress must trigger the automation.
+        verticle.handleEvent(nodeEvent(30, 6, 59, INITIAL_PRESS));
+        verticle.handleEvent(nodeEvent(30, 6, 59, SHORT_RELEASE));
 
         vertx.setTimer(500, id -> {
             context.assertEquals(1, verticle.mAutomationMatches.get());
@@ -84,12 +106,10 @@ public class MatterVerticleAutomationTest {
     }
 
     @Test
-    public void handleEvent_nonMatchingEndpointDoesNotFireAnyAutomation(TestContext context) {
-        io.vertx.ext.unit.Async async = context.async();
+    public void handleEvent_nonMatchingNodeDoesNotFireAnyAutomation(TestContext context) {
+        Async async = context.async();
 
-        // Same node/cluster, but a different endpoint (e.g. a rotary wheel, not the button)
-        verticle.handleEvent(new JsonObject().put("event", "attribute_updated")
-                .put("data", new JsonArray().add(30).add("4/59/1").add(1)));
+        verticle.handleEvent(nodeEvent(99, 6, 59, INITIAL_PRESS));
 
         vertx.setTimer(500, id -> {
             context.assertEquals(0, verticle.mAutomationMatches.get());
@@ -100,13 +120,12 @@ public class MatterVerticleAutomationTest {
     @Test
     public void handleEvent_unknownTargetDeviceDoesNotThrow(TestContext context) throws SQLException {
         verticle.mConfig.put("automations", new JsonArray().add(new JsonObject()
-                .put("triggerNodeId", 30).put("triggerEndpointId", 6).put("triggerClusterId", 59)
+                .put("triggerNodeId", 30).put("triggerClusterId", 59)
                 .put("targetDevice", "dispositivoQueNoExiste").put("command", "on")));
 
-        io.vertx.ext.unit.Async async = context.async();
+        Async async = context.async();
 
-        verticle.handleEvent(new JsonObject().put("event", "attribute_updated")
-                .put("data", new JsonArray().add(30).add("6/59/1").add(1)));
+        verticle.handleEvent(nodeEvent(30, 6, 59, INITIAL_PRESS));
 
         vertx.setTimer(500, id -> {
             context.assertEquals(1, verticle.mAutomationMatches.get());

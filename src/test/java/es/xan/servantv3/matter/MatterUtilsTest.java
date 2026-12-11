@@ -177,11 +177,14 @@ public class MatterUtilsTest {
     }
 
     @Test
-    public void isSwitchPressed_isTrueOnlyForANonZeroPosition() {
-        assertTrue(MatterUtils.isSwitchPressed(1));
-        assertTrue(MatterUtils.isSwitchPressed(2));
-        assertEquals(false, MatterUtils.isSwitchPressed(0));
-        assertEquals(false, MatterUtils.isSwitchPressed(null));
-        assertEquals(false, MatterUtils.isSwitchPressed("1"));
+    public void findMatchingAutomations_matchesAnyEndpointWhenTriggerEndpointIdIsOmitted() {
+        JsonArray automations = new JsonArray().add(new JsonObject()
+                .put("triggerNodeId", 30).put("triggerClusterId", 59)
+                .put("targetDevice", "grillplats").put("command", "toggle"));
+
+        assertEquals(1, MatterUtils.findMatchingAutomations(automations, 30, 3, 59).size());
+        assertEquals(1, MatterUtils.findMatchingAutomations(automations, 30, 6, 59).size());
+        assertEquals(1, MatterUtils.findMatchingAutomations(automations, 30, 9, 59).size());
+        assertTrue(MatterUtils.findMatchingAutomations(automations, 31, 3, 59).isEmpty());
     }
 }

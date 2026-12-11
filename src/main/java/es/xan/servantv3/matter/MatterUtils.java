@@ -152,6 +152,9 @@ public class MatterUtils {
     /**
      * Which configured "automations" (see MatterVerticle's class doc) are triggered by a given
      * node/endpoint/cluster - pure matching, no I/O, so it's testable without a WebSocket.
+     * "triggerEndpointId" is optional: when it's absent, any endpoint on that node/cluster
+     * matches (e.g. a BILRESA with several identical buttons, each on its own endpoint, all
+     * meant to trigger the same automation).
      */
     public static List<JsonObject> findMatchingAutomations(JsonArray automations, long nodeId, int endpointId, long clusterId) {
         List<JsonObject> matches = new ArrayList<>();
@@ -166,8 +169,8 @@ public class MatterUtils {
             Integer triggerClusterId = automation.getInteger("triggerClusterId");
 
             if (triggerNodeId != null && triggerNodeId == nodeId
-                    && triggerEndpointId != null && triggerEndpointId == endpointId
-                    && triggerClusterId != null && triggerClusterId == clusterId) {
+                    && triggerClusterId != null && triggerClusterId == clusterId
+                    && (triggerEndpointId == null || triggerEndpointId == endpointId)) {
                 matches.add(automation);
             }
         }
@@ -187,16 +190,6 @@ public class MatterUtils {
         }
 
         return "on".equalsIgnoreCase(requestedStatus) ? onCommand : offCommand;
-    }
-
-    /**
-     * Whether a Switch cluster's CurrentPosition value means "pressed" (confirmed from a real
-     * IKEA BILRESA button: CurrentPosition goes 0 -&gt; 1 on press, back 1 -&gt; 0 on release, both
-     * as plain attribute_updated events) - pure, so the press/release edge can be tested without
-     * a WebSocket.
-     */
-    public static boolean isSwitchPressed(Object currentPositionValue) {
-        return currentPositionValue instanceof Number && ((Number) currentPositionValue).intValue() != 0;
     }
 
     private static class AttributeInfo {

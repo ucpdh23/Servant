@@ -47,7 +47,7 @@ import java.util.concurrent.atomic.AtomicLong;
  *     "alpstuga": { "nodeId": 26, "endpointId": 1, "room": "cocina" }
  *   },
  *   "automations": [
- *     { "triggerNodeId": 30, "triggerEndpointId": 6, "triggerClusterId": 59,
+ *     { "triggerNodeId": 30, "triggerClusterId": 59,
  *       "targetDevice": "enchufe_salon", "command": "toggle" }
  *   ]
  * }
@@ -56,9 +56,11 @@ import java.util.concurrent.atomic.AtomicLong;
  * device is also written to the shared sensor_readings table (see SensorReadingUtils), so it
  * can be looked up the same way as RF/Zigbee temperature readings regardless of technology.
  *
- * "automations" is optional: each entry reacts to an attribute_updated on the given
- * node/endpoint/cluster (e.g. a Switch-cluster button press) by sending "command" to
+ * "automations" is optional: each entry reacts to a Switch-cluster button press (a "node_event"
+ * InitialPress, see handleNodeEvent) on the given node/cluster by sending "command" to
  * "targetDevice" - see Events.MATTER_SWITCH_TRIGGERED and matter_switch_triggered().
+ * "triggerEndpointId" may be added to match only one specific endpoint (e.g. one button out of
+ * several on the same remote); omitted, it matches any endpoint on that node/cluster.
  */
 public class MatterVerticle extends AbstractServantVerticle {
 
@@ -73,9 +75,11 @@ public class MatterVerticle extends AbstractServantVerticle {
     private static final int ONOFF_CLUSTER_ID = 6;
     private static final int ONOFF_ATTRIBUTE_ID = 0;
     private static final int SWITCH_CLUSTER_ID = 59;
-    // Confirmed from a real BILRESA button press: CurrentPosition (attribute 1) goes 0 -> 1 on
-    // press and back 1 -> 0 on release, both as ordinary attribute_updated events.
-    private static final int SWITCH_CURRENT_POSITION_ATTRIBUTE_ID = 1;
+    // Confirmed from real BILRESA button presses: every press fires a "node_event" with this
+    // event_id exactly once, immediately on press-down, regardless of how long it's held (a
+    // short press also fires ShortRelease=3 and a long one LongRelease=4/MultiPress... on
+    // release, but InitialPress is the only one guaranteed to fire exactly once per press).
+    private static final int SWITCH_INITIAL_PRESS_EVENT_ID = 1;
 
     private static final long COMMAND_TIMEOUT_MS = 10000;
     private static final long RECONNECT_DELAY_MS = 10000;
@@ -196,10 +200,13 @@ public class MatterVerticle extends AbstractServantVerticle {
 
     void handleEvent(JsonObject json) {
         String eventName = json.getString("event");
+
+        if ("node_event".equals(eventName)) {
+            handleNodeEvent(json);
+            return;
+        }
+
         if (!"attribute_updated".equals(eventName)) {
-            // No event other than attribute_updated has been confirmed from this matter-server
-            // yet (e.g. a Switch-cluster button press, IKEA BILRESA, might arrive this way) -
-            // log raw instead of guessing a field shape, until a real one is seen and confirmed.
             LOGGER.info("matter-server event [{}] (not attribute_updated): [{}]", eventName, json.encode());
             return;
         }
@@ -224,16 +231,10 @@ public class MatterVerticle extends AbstractServantVerticle {
 
         if (clusterId == SWITCH_CLUSTER_ID) {
             // Switch cluster (rotary wheels + buttons, e.g. IKEA BILRESA) isn't catalogued in
-            // MatterUtils - always log raw so any other switch's real endpoint_id/attribute_id
-            // can be confirmed too.
+            // MatterUtils - keep logging it raw for diagnostics, but the automation trigger
+            // itself is fired from the node_event/InitialPress path (handleNodeEvent), which is
+            // the only thing confirmed to fire exactly once per physical press.
             LOGGER.info("matter-server Switch cluster attribute_updated: [{}]", json.encode());
-
-            // Only the press edge (CurrentPosition going to a non-zero position) should trigger
-            // an automation - the matching release (going back to 0) must not re-trigger it,
-            // or e.g. a "toggle" automation would silently cancel itself on every press.
-            if (attributeId == SWITCH_CURRENT_POSITION_ATTRIBUTE_ID && MatterUtils.isSwitchPressed(value)) {
-                publishEvent(Events.MATTER_SWITCH_TRIGGERED, new MatterTrigger(nodeId, endpointId, clusterId));
-            }
         }
 
         if (clusterId == ONOFF_CLUSTER_ID && attributeId == ONOFF_ATTRIBUTE_ID) {
@@ -253,6 +254,32 @@ public class MatterVerticle extends AbstractServantVerticle {
             }
         } catch (Exception e) {
             LOGGER.warn("cannot handle matter attribute_updated event [{}]", json.encode(), e);
+        }
+    }
+
+    /**
+     * node_event is how a Switch cluster (e.g. a BILRESA button) reports a press, confirmed from
+     * real logs: {"event":"node_event","data":{"node_id":..,"endpoint_id":..,"cluster_id":59,
+     * "event_id":1,...}} for InitialPress (and 2=LongPress/3=ShortRelease/4=LongRelease/
+     * 5=MultiPressOngoing/6=MultiPressComplete, not used here). Always logged raw for
+     * diagnostics; only InitialPress on the Switch cluster fires the automation trigger.
+     */
+    private void handleNodeEvent(JsonObject json) {
+        LOGGER.info("matter-server node_event: [{}]", json.encode());
+
+        JsonObject data = json.getJsonObject("data");
+        if (data == null) {
+            return;
+        }
+
+        Long nodeId = data.getLong("node_id");
+        Integer endpointId = data.getInteger("endpoint_id");
+        Integer clusterId = data.getInteger("cluster_id");
+        Integer eventId = data.getInteger("event_id");
+
+        if (nodeId != null && endpointId != null && clusterId != null
+                && clusterId == SWITCH_CLUSTER_ID && eventId != null && eventId == SWITCH_INITIAL_PRESS_EVENT_ID) {
+            publishEvent(Events.MATTER_SWITCH_TRIGGERED, new MatterTrigger(nodeId, endpointId, clusterId));
         }
     }
 
@@ -293,8 +320,9 @@ public class MatterVerticle extends AbstractServantVerticle {
 
     /**
      * Reacts to Events.MATTER_SWITCH_TRIGGERED (a raw fact, published for every Switch-cluster
-     * attribute_updated regardless of configuration): looks up which "automations" (see this
-     * class' doc) this node/endpoint/cluster matches, and for each one sends the configured
+     * InitialPress regardless of configuration, see handleNodeEvent): looks up which
+     * "automations" (see this class' doc) this node/endpoint/cluster matches, and for each one
+     * sends the configured
      * command to the configured target device, through the very same SWITCH_DEVICE action
      * Telegram/MCP already use (so it gets the real-state confirmation in switch_device for
      * free, no new WebSocket logic needed here).
