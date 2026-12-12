@@ -15,6 +15,7 @@
 	"masters":[
 		{"email":""}
   ],
+	"phoneNumber" : "",
 	"NetworkVerticle" : {
     	"server" : "",
     	"usr" : "",
