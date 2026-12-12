@@ -15,3 +15,6 @@ ipse
 log/
 target/
 /.vertx/
+
+# Termux/Android-only sqlite-jdbc native library cache (see scripts/run-tests.sh)
+/.sqlite-native/

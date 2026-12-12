@@ -53,7 +53,9 @@ Servant provides an extensible framework, implemented in [Java](https://www.orac
 
 Integration of any kind of device into [Internet of Things (IoT)](https://en.wikipedia.org/wiki/Internet_of_things) technology is straightforward. Thanks to a distributed messaging system and Java, interfacing with any system to send or receive data from/to the cloud is never difficult. Integration with systems like [IFTTT](https://ifttt.com/) is supported.
 
-Servant provides an [MQTT](https://mqtt.org/) interface to interact with sensors and external actuators. This solution is already integrated with a [Zigbee2MQTT](https://www.zigbee2mqtt.io/) solution to connect to other systems.  
+Servant provides an [MQTT](https://mqtt.org/) interface to interact with sensors and external actuators. This solution is already integrated with a [Zigbee2MQTT](https://www.zigbee2mqtt.io/) solution to connect to other systems.
+
+Servant also integrates with [Matter/Thread](https://csa-iot.org/all-solutions/matter/) devices through a [matter-server](https://github.com/home-assistant-libs/python-matter-server) WebSocket connection, including config-driven automations that react to a physical button press (a Matter Switch cluster event) by actuating another device—using the same Events/Actions bus the rest of the platform is built on, so it needs no bespoke wiring.
 
 
 **Smart**
@@ -107,7 +109,7 @@ This project integrates with and builds upon several open-source technologies:
 * **Messaging & Communication**: [Eclipse Vert.x](https://vertx.io/), [MQTT](https://mqtt.org/), [WebSockets](https://en.wikipedia.org/wiki/WebSocket)
 * **Databases**: [MongoDB](https://www.mongodb.com/), [Neo4j](https://neo4j.com/), [SQLite](https://www.sqlite.org/)
 * **AI & ML**: [OpenAI API](https://openai.com/), [Model Context Protocol](https://modelcontextprotocol.io/)
-* **Smart Home**: [Zigbee2MQTT](https://www.zigbee2mqtt.io/), [MQTT](https://mqtt.org/)
+* **Smart Home**: [Zigbee2MQTT](https://www.zigbee2mqtt.io/), [MQTT](https://mqtt.org/), [Matter/Thread](https://csa-iot.org/all-solutions/matter/)
 * **External Services**: [Telegram Bot API](https://core.telegram.org/bots/api), [Google Calendar API](https://developers.google.com/calendar), [AWS SDK](https://aws.amazon.com/sdk-for-java/)
 * **Build Tools**: [Apache Maven](https://maven.apache.org/)
 
