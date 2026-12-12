@@ -25,6 +25,7 @@ import software.amazon.awssdk.services.internetmonitor.model.Network;
 
 import java.io.BufferedWriter;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileWriter;
 import java.io.IOException;
 import java.time.LocalTime;
@@ -128,13 +129,35 @@ public class HomeVerticle extends AbstractServantVerticle {
 		publishEvent(Events.DOOR_STATUS_CHANGED, new NewStatus("on"));
 	}
 
+	/**
+	 * Lightweight config, as an alternative to app.json's JSON nesting for a handful of simple
+	 * values - loaded fresh on every call (no restart needed to pick up an edit), relative to
+	 * the process' working directory, same place app.json lives (see src/main/sh/vertxd).
+	 * Missing file/key degrades to "", not a hard failure.
+	 */
+	private String loadAppProperty(String key) {
+		Properties properties = new Properties();
+		try (FileInputStream in = new FileInputStream("app.properties")) {
+			properties.load(in);
+		} catch (IOException e) {
+			LOGGER.warn("cannot read app.properties, [{}] will be empty", key, e);
+		}
+		return properties.getProperty(key, "");
+	}
+
 	public void phone_call(final PhoneCallRequest request) {
 		try {
+			// Digits only: this ends up unsanitized in the file path below, and
+			// SSHUtils.runLocalCommand splits its command string on whitespace (no real shell),
+			// so anything else in app.properties' phoneNumber (spaces, "+", ...) would corrupt it.
+			String phoneNumber = loadAppProperty("phoneNumber").replaceAll("[^0-9]", "");
+
 			String command = "bash /opt/servant/make_call.sh";
 
 			String text = request == null ? null : request.getText();
 			if (text != null && !text.isBlank()) {
-				File textFile = File.createTempFile("phone_call_", ".txt");
+				File textFile = new File(System.getProperty("java.io.tmpdir"),
+						"call_" + System.currentTimeMillis() + "_" + phoneNumber + ".txt");
 				try (BufferedWriter writer = new BufferedWriter(new FileWriter(textFile))) {
 					writer.write(text);
 				}
