@@ -22,6 +22,14 @@ data class TextMessage(var user: String, var message: String)
 data class VideoMessage(var user: String, var message: String, var filepath: String)
 
 /**
+ * Triggers a phone call, see HomeVerticle.Actions.PHONE_CALL. text is optional: when present,
+ * it's written to a temporary file and that file's path is passed as an argument to the call
+ * script, so it can use the text however it needs to (e.g. text-to-speech) once it's updated to
+ * expect it.
+ */
+data class PhoneCallRequest(var text: String? = null)
+
+/**
  * Message used to send a generic file attachment (document) to a user through Telegram
  */
 data class DocumentMessage(var user: String, var message: String, var filepath: String)

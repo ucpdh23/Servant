@@ -462,9 +462,12 @@ public enum Rules {
 	PHONE_CALL(HomeVerticle.Actions.PHONE_CALL,
 			isContextFree()
 					.and(messageContains("telefono||teléfono")),
-			(tokens, userContext) -> {return null;},
+			(tokens, userContext) -> {
+				String text = restOfMessageAfter("telefono", "teléfono").apply(tokens);
+				return new PhoneCallRequest(text.isEmpty() ? null : text);
+			},
 			msg -> { return reply(null, "Done!");},
-			"Ex. telefono"
+			"Calls the configured phone number. Any text after \"telefono\" is written to a file and passed to the call script as an argument (e.g. for it to read out via text-to-speech). Ex. telefono, telefono recuerda sacar la basura"
 			),
 	NEXT_EVENTS(WhiteboardVerticle.Actions.RESOLVE_CALENDAR_EVENTS,
 			isContextFree()

@@ -109,7 +109,7 @@ public class HomeVerticle extends AbstractServantVerticle {
 		MANAGE_VIDEO(Recorded.class),
 		SHUTDOWN_SECURITY(null),
 		PROCESS_DEVICE_SECURITY(TextMessage.class),
-		PHONE_CALL(null)
+		PHONE_CALL(PhoneCallRequest.class)
 		;
 		
 		Class<?> beanClass;
@@ -128,9 +128,20 @@ public class HomeVerticle extends AbstractServantVerticle {
 		publishEvent(Events.DOOR_STATUS_CHANGED, new NewStatus("on"));
 	}
 
-	public void phone_call(final Message<Object> msg) {
+	public void phone_call(final PhoneCallRequest request) {
 		try {
-			SSHUtils.runLocalCommand("bash /opt/servant/make_call.sh");
+			String command = "bash /opt/servant/make_call.sh";
+
+			String text = request == null ? null : request.getText();
+			if (text != null && !text.isBlank()) {
+				File textFile = File.createTempFile("phone_call_", ".txt");
+				try (BufferedWriter writer = new BufferedWriter(new FileWriter(textFile))) {
+					writer.write(text);
+				}
+				command += " " + textFile.getAbsolutePath();
+			}
+
+			SSHUtils.runLocalCommand(command);
 		} catch (Exception e) {
 			LOGGER.error("Error", e);
 		}

@@ -74,7 +74,30 @@ public class RuleUtils {
 					return tokens[i + 1];
 				}
 			}
-			
+
+			return "";
+		};
+	}
+
+	/**
+	 * Everything in the message after the first occurrence of any of the given trigger words
+	 * (matched case-insensitively, e.g. the same "telefono||teléfono" used in a messageContains
+	 * predicate), joined back with single spaces - "" if no trigger is found, or there's
+	 * nothing after it. Unlike concatStrings, this excludes the trigger word itself and
+	 * everything before it.
+	 */
+	public static Function<String[],String> restOfMessageAfter(String...triggers) {
+		return (String[] tokens) -> {
+			for (int i = 0; i < tokens.length; i++) {
+				for (String trigger : triggers) {
+					if (trigger.equalsIgnoreCase(tokens[i])) {
+						return i + 1 < tokens.length
+								? String.join(" ", Arrays.copyOfRange(tokens, i + 1, tokens.length))
+								: "";
+					}
+				}
+			}
+
 			return "";
 		};
 	}
