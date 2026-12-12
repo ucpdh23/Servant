@@ -339,6 +339,11 @@ public class ProductivityUtils {
             params.add("%" + filter.getTag() + "%");
         }
 
+        if (StringUtils.isNotBlank(filter.getTitleContains())) {
+            where.append(" AND name LIKE ?");
+            params.add("%" + filter.getTitleContains() + "%");
+        }
+
         return where.toString();
     }
 

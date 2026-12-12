@@ -232,12 +232,17 @@ public enum Rules {
 					request.setTag(tag);
 				}
 
+				String titleContains = nextTokenTo("texto").apply(tokens);
+				if (!titleContains.isEmpty()) {
+					request.setTitleContains(titleContains);
+				}
+
 				request.setSortBy(contains("comentarios").test(tokens) ? "comments" : "date");
 
 				return request;
 			},
 			msg -> { return reply(null, ProductivityUtils.getSearchResult(msg));},
-			"Searches/filters/sorts the stored Hacker News items. dateFrom/dateTo must be yyyyMMdd (e.g. 20261106), each distinct story appears only once (the date/comment count shown are from its highest-comment-count capture). Ex. noticias, noticias hoy, noticias tag ai, noticias comentarios"
+			"Searches/filters/sorts the stored Hacker News items. dateFrom/dateTo must be yyyyMMdd (e.g. 20261106); titleContains is a case-insensitive substring match against the story title, combinable with the date range (e.g. a word plus a date range covering the last month). Each distinct story appears only once (the date/comment count shown are from its highest-comment-count capture). Ex. noticias, noticias hoy, noticias tag ai, noticias texto astra, noticias comentarios"
 	),
 
 	HN_GET_SUMMARY(ProductivityVerticle.Actions.GET_SUMMARY_STATUS,

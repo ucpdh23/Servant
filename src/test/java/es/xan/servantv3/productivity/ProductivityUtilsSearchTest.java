@@ -101,6 +101,40 @@ public class ProductivityUtilsSearchTest {
     }
 
     @Test
+    public void searchItems_filtersByTitleSubstringCaseInsensitively() {
+        HNSearchRequest filter = new HNSearchRequest();
+        filter.setTitleContains("ai br");
+
+        List<HNData> result = ProductivityUtils.searchItems(connection, filter);
+
+        assertEquals(1, result.size());
+        assertEquals("AI breakthrough", result.get(0).getName());
+    }
+
+    @Test
+    public void searchItems_combinesTitleSubstringWithDateRange() {
+        HNSearchRequest filter = new HNSearchRequest();
+        filter.setTitleContains("ai");
+        filter.setDateFrom("20260103");
+        filter.setDateTo("20260103");
+
+        List<HNData> result = ProductivityUtils.searchItems(connection, filter);
+
+        assertEquals(1, result.size());
+        assertEquals("Another AI piece", result.get(0).getName());
+    }
+
+    @Test
+    public void searchItems_titleSubstringMatchingNothingReturnsEmpty() {
+        HNSearchRequest filter = new HNSearchRequest();
+        filter.setTitleContains("astra");
+
+        List<HNData> result = ProductivityUtils.searchItems(connection, filter);
+
+        assertEquals(0, result.size());
+    }
+
+    @Test
     public void searchItems_sortsByCommentsDescendingByDefault() {
         HNSearchRequest filter = new HNSearchRequest();
         filter.setSortBy("comments");

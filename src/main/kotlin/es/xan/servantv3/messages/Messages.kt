@@ -61,13 +61,16 @@ data class HNSummaryRequest(var itemId: String)
 
 /**
  * Filters/sort/pagination for searching productivity_hn, see ProductivityVerticle.Actions.SEARCH_ITEMS.
- * dateFrom/dateTo are in the same yyyyMMdd format as the `date` column. sortBy is "date" or
+ * dateFrom/dateTo are in the same yyyyMMdd format as the `date` column. titleContains is a
+ * case-insensitive substring match against the story's title (e.g. "astra" matches a title
+ * containing "Astra" anywhere), combinable with the date range/tag filters. sortBy is "date" or
  * "comments"; sortDir is "asc" or "desc".
  */
 data class HNSearchRequest @JvmOverloads constructor(
     var dateFrom: String? = null,
     var dateTo: String? = null,
     var tag: String? = null,
+    var titleContains: String? = null,
     var sortBy: String = "date",
     var sortDir: String = "desc",
     var page: Int = 1,
