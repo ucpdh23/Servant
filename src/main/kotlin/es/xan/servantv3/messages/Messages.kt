@@ -137,7 +137,12 @@ data class Configure(var field: String, var value: String)
  * present, is a file already reachable by the Servant process that gets attached to the Telegram
  * message (see BossMessageVerticle).
  */
-data class SendBossMessageRequest(var text: String, var attachmentPath: String? = null)
+/**
+ * expectsResponse: whether the caller wants to know how long the boss might take to answer (see
+ * BossMessageVerticle.send_message/computeWaitMinutes). It's purely informational - every message
+ * is already picked up the same way if the boss replies, whether or not this is set.
+ */
+data class SendBossMessageRequest(var text: String, var attachmentPath: String? = null, var expectsResponse: Boolean = false)
 
 /**
  * Looks up a message previously sent with SendBossMessageRequest, to check whether (and how) the

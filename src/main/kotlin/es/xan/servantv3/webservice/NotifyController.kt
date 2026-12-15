@@ -53,17 +53,30 @@ class NotifyController constructor(override val router: Router, var publisher: W
 		   that stored copy): a "text" form field plus the file as a file part (any field name works,
 		   only the first file part is used). The server saves it under its own uploads directory and
 		   uses that path from then on - the caller doesn't need to know or manage server-side paths.
+		   expectsResponse (see below) is also a form field here, as the literal string "true"/"false".
 
 		2) application/json (the file is already reachable by the Servant process, e.g. same host or a
 		   shared volume):
-		     text           (string, required)  message to send to the boss.
-		     attachmentPath (string, optional)  absolute path of a file already reachable by the
-		                                        Servant process.
+		     text            (string, required)  message to send to the boss.
+		     attachmentPath  (string, optional)   absolute path of a file already reachable by the
+		                                          Servant process.
+		     expectsResponse (boolean, optional)  whether the caller expects/needs an answer. Default
+		                                          false. See below for what it changes.
 
 		In both cases, any file type is supported (PDF, image, etc.), not just video, and the
 		attachment is optional - omit it to send a plain text message.
 
-		Response (200): {"success": true, "id": "42", "message": "Consulta GET /message/42..."}
+		expectsResponse doesn't change whether an answer is picked up - the boss's reply is always
+		recorded the same way, whatever this was set to when the message was sent. Setting it to true
+		only adds, to this endpoint's response, how long the caller might reasonably wait before
+		giving up polling: currently a fixed 5 minutes (a future iteration may vary this by condition,
+		e.g. time of day); the response's "message" is also extended to say so in plain text.
+
+		Response (200), expectsResponse omitted/false:
+		  {"success": true, "id": "42", "message": "Consulta GET /message/42..."}
+		Response (200), expectsResponse true:
+		  {"success": true, "id": "42", "waitMinutes": 5,
+		   "message": "Consulta GET /message/42... El usuario puede tardar hasta 5 minutos en responder."}
 		Keep 'id' to poll for the answer. Errors look like {"success": false, "message": "..."}.
 
 		## GET /message/:id
@@ -75,6 +88,7 @@ class NotifyController constructor(override val router: Router, var publisher: W
 		    "id": 42,
 		    "text": "...",
 		    "attachmentPath": "...",
+		    "expectsResponse": true,
 		    "sentAt": 1764866123000,
 		    "answered": true,
 		    "answer": "si, adelante",
@@ -128,14 +142,17 @@ class NotifyController constructor(override val router: Router, var publisher: W
 
 			val text: String?
 			val attachmentPath: String?
+			val expectsResponse: Boolean
 
 			if (contentType.startsWith("multipart/form-data")) {
 				text = context.request().getFormAttribute("text")
 				attachmentPath = context.fileUploads().firstOrNull()?.let { storeUploadedFile(it) }
+				expectsResponse = context.request().getFormAttribute("expectsResponse")?.toBoolean() ?: false
 			} else {
 				val body: JsonObject = context.bodyAsJson
 				text = body.getString("text")
 				attachmentPath = body.getString("attachmentPath")
+				expectsResponse = body.getBoolean("expectsResponse", false)
 			}
 
 			if (text == null || text.isEmpty()) {
@@ -150,7 +167,7 @@ class NotifyController constructor(override val router: Router, var publisher: W
 			log.debug("Sending notification to boss: {}", text)
 
 			publisher.publishAction(BossMessageVerticle.Actions.SEND_MESSAGE,
-				SendBossMessageRequest(text, attachmentPath)) { reply ->
+				SendBossMessageRequest(text, attachmentPath, expectsResponse)) { reply ->
 
 				if (reply.succeeded()) {
 					val replyBody = reply.result().body() as JsonObject
@@ -158,13 +175,20 @@ class NotifyController constructor(override val router: Router, var publisher: W
 					if (replyBody.getString("status") == Constant.REPLY_OK) {
 						val id = replyBody.getString("result")
 
+						val responseJson = JsonObject()
+							.put("success", true)
+							.put("id", id)
+							.put("message", replyBody.getString("message"))
+
+						val waitMinutes = replyBody.getInteger("waitMinutes")
+						if (waitMinutes != null) {
+							responseJson.put("waitMinutes", waitMinutes)
+						}
+
 						context.response().apply {
 							setStatusCode(200)
 							putHeader("Content-Type", "application/json")
-							end(JsonObject()
-								.put("success", true)
-								.put("id", id)
-								.put("message", replyBody.getString("message")).encode())
+							end(responseJson.encode())
 						}
 					} else {
 						context.response().apply {

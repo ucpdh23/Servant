@@ -47,6 +47,8 @@ public class BossMessageVerticle extends AbstractServantVerticle {
 
 	private static final Pattern ANSWER_ID_PATTERN = Pattern.compile("\\[servant#(\\d+)\\]", Pattern.CASE_INSENSITIVE);
 
+	private static final int DEFAULT_WAIT_MINUTES = 5;
+
 	private String mBoss;
 
 	public BossMessageVerticle() {
@@ -64,11 +66,15 @@ public class BossMessageVerticle extends AbstractServantVerticle {
 					"id INTEGER PRIMARY KEY AUTOINCREMENT, " +
 					"text TEXT NOT NULL, " +
 					"attachment_path TEXT, " +
+					"expects_response INTEGER NOT NULL DEFAULT 0, " +
 					"sent_at INTEGER NOT NULL, " +
 					"answered INTEGER NOT NULL DEFAULT 0, " +
 					"answer TEXT, " +
 					"answered_at INTEGER, " +
 					"answered_by TEXT)");
+			// a deployment with a pre-existing table hits "create table if not exists" as a no-op,
+			// so the new column needs its own migration too.
+			statement.executeUpdate("ALTER TABLE boss_messages ADD COLUMN IF NOT EXISTS expects_response INTEGER NOT NULL DEFAULT 0");
 		} catch (SQLException e) {
 			LOGGER.error("cannot create table boss_messages", e);
 		}
@@ -98,7 +104,7 @@ public class BossMessageVerticle extends AbstractServantVerticle {
 	}
 
 	public void send_message(SendBossMessageRequest request, Message<Object> msg) {
-		final long id = insertMessage(request.getText(), request.getAttachmentPath());
+		final long id = insertMessage(request.getText(), request.getAttachmentPath(), request.getExpectsResponse());
 		final String taggedText = "[Servant#" + id + "] " + request.getText();
 
 		if (request.getAttachmentPath() != null && !request.getAttachmentPath().isBlank()) {
@@ -107,11 +113,29 @@ public class BossMessageVerticle extends AbstractServantVerticle {
 			publishAction(ParrotVerticle.Actions.SEND, new TextMessage(this.mBoss, taggedText));
 		}
 
+		String message = "Consulta GET /message/" + id + " para conocer la respuesta del usuario.";
+
 		MessageBuilder.ReplyBuilder reply = MessageBuilder.createReply();
 		reply.setOk();
 		reply.setId(String.valueOf(id));
-		reply.setMessage("Consulta GET /message/" + id + " para conocer la respuesta del usuario.");
+
+		if (request.getExpectsResponse()) {
+			final int waitMinutes = computeWaitMinutes(request);
+			message += " El usuario puede tardar hasta " + waitMinutes + " minutos en responder.";
+			reply.build().put("waitMinutes", waitMinutes);
+		}
+
+		reply.setMessage(message);
 		msg.reply(reply.build());
+	}
+
+	/**
+	 * Fixed for now. A future iteration may vary this based on conditions (e.g. time of day, or
+	 * whether the boss is currently home - see HomeVerticle's presence tracking) instead of always
+	 * returning DEFAULT_WAIT_MINUTES.
+	 */
+	private int computeWaitMinutes(SendBossMessageRequest request) {
+		return DEFAULT_WAIT_MINUTES;
 	}
 
 	public void get_message(GetBossMessageRequest request, Message<Object> msg) {
@@ -157,13 +181,14 @@ public class BossMessageVerticle extends AbstractServantVerticle {
 		msg.reply(reply.build());
 	}
 
-	private long insertMessage(String text, String attachmentPath) {
-		final String sql = "INSERT INTO boss_messages (text, attachment_path, sent_at) VALUES (?, ?, ?)";
+	private long insertMessage(String text, String attachmentPath, boolean expectsResponse) {
+		final String sql = "INSERT INTO boss_messages (text, attachment_path, expects_response, sent_at) VALUES (?, ?, ?, ?)";
 
 		try (PreparedStatement statement = App.connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)) {
 			statement.setString(1, text);
 			statement.setString(2, attachmentPath);
-			statement.setLong(3, System.currentTimeMillis());
+			statement.setInt(3, expectsResponse ? 1 : 0);
+			statement.setLong(4, System.currentTimeMillis());
 			statement.executeUpdate();
 
 			try (ResultSet keys = statement.getGeneratedKeys()) {
@@ -190,7 +215,7 @@ public class BossMessageVerticle extends AbstractServantVerticle {
 	}
 
 	private JsonObject selectMessage(long id) {
-		final String sql = "SELECT id, text, attachment_path, sent_at, answered, answer, answered_at, answered_by " +
+		final String sql = "SELECT id, text, attachment_path, expects_response, sent_at, answered, answer, answered_at, answered_by " +
 				"FROM boss_messages WHERE id = ?";
 
 		try (PreparedStatement statement = App.connection.prepareStatement(sql)) {
@@ -206,6 +231,7 @@ public class BossMessageVerticle extends AbstractServantVerticle {
 						.put("id", rs.getLong("id"))
 						.put("text", rs.getString("text"))
 						.put("attachmentPath", rs.getString("attachment_path"))
+						.put("expectsResponse", rs.getInt("expects_response") == 1)
 						.put("sentAt", rs.getLong("sent_at"))
 						.put("answered", rs.getInt("answered") == 1)
 						.put("answer", rs.getString("answer"))
