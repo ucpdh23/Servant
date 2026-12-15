@@ -5,14 +5,21 @@ import es.xan.servantv3.boss.BossMessageVerticle
 import es.xan.servantv3.messages.GetBossMessageRequest
 import es.xan.servantv3.messages.SendBossMessageRequest
 import io.vertx.core.json.JsonObject
+import io.vertx.ext.web.FileUpload
 import io.vertx.ext.web.Router
 import org.slf4j.LoggerFactory
+import java.io.File
+import java.nio.file.Files
 
 /**
  * POST /notify/boss
  *
- * Body (JSON): {"text": "...", "attachmentPath": "..."}  -- attachmentPath is optional, and must be
- * a file already reachable by the Servant process (e.g. written there by the calling skill/agent).
+ * Two ways to call it:
+ *  - multipart/form-data: a "text" form field, and optionally a file part carrying the attachment
+ *    itself - the server stores it and uses that stored copy for Telegram.
+ *  - application/json: {"text": "...", "attachmentPath": "..."} -- attachmentPath is optional, and
+ *    must be a file already reachable by the Servant process (e.g. written there by the calling
+ *    skill/agent). Kept for callers that already have the file on the same host/volume.
  *
  * Sends the text (and, if present, the attachment) to the boss through Telegram and stores it, so
  * the answer the boss gives back from Telegram can later be retrieved. The response carries the
@@ -40,12 +47,21 @@ class NotifyController constructor(override val router: Router, var publisher: W
 
 		## POST /notify/boss
 
-		Body (JSON):
-		  text           (string, required)  message to send to the boss.
-		  attachmentPath (string, optional)  absolute path of a file already reachable by the Servant
-		                                     process (same machine/container, or a shared volume). If
-		                                     present, it is attached to the Telegram message. Any file
-		                                     type is supported (PDF, image, etc.), not just video.
+		Two ways to call it - pick whichever fits where the file currently lives:
+
+		1) multipart/form-data (attach the file to the request itself; the server stores it and uses
+		   that stored copy): a "text" form field plus the file as a file part (any field name works,
+		   only the first file part is used). The server saves it under its own uploads directory and
+		   uses that path from then on - the caller doesn't need to know or manage server-side paths.
+
+		2) application/json (the file is already reachable by the Servant process, e.g. same host or a
+		   shared volume):
+		     text           (string, required)  message to send to the boss.
+		     attachmentPath (string, optional)  absolute path of a file already reachable by the
+		                                        Servant process.
+
+		In both cases, any file type is supported (PDF, image, etc.), not just video, and the
+		attachment is optional - omit it to send a plain text message.
 
 		Response (200): {"success": true, "id": "42", "message": "Consulta GET /message/42..."}
 		Keep 'id' to poll for the answer. Errors look like {"success": false, "message": "..."}.
@@ -82,6 +98,22 @@ class NotifyController constructor(override val router: Router, var publisher: W
 		  caller needs a timeout, it should poll GET /message/:id and give up after its own deadline.
 	""".trimIndent()
 
+	/**
+	 * Vert.x's BodyHandler already saved the upload under its uploads directory with a generated
+	 * name; this renames it alongside, prefixed/timestamped so repeat uploads don't collide, and
+	 * keeping the original file name (sanitized to just its base name, to avoid path traversal via
+	 * a crafted multipart file name) so Telegram shows a sensible name/extension for it.
+	 */
+	fun storeUploadedFile(upload: FileUpload): String {
+		val safeName = File(upload.fileName() ?: "").name.ifBlank { "attachment" }
+		val uploaded = File(upload.uploadedFileName())
+		val target = File(uploaded.parentFile, "notify_${System.currentTimeMillis()}_$safeName")
+
+		Files.move(uploaded.toPath(), target.toPath())
+
+		return target.absolutePath
+	}
+
 	get("/notify/boss/help").handler { context ->
 		context.response().apply {
 			setStatusCode(200)
@@ -92,9 +124,19 @@ class NotifyController constructor(override val router: Router, var publisher: W
 
 	post("/notify/boss").handler { context ->
 		try {
-			val body: JsonObject = context.bodyAsJson
-			val text = body.getString("text")
-			val attachmentPath = body.getString("attachmentPath")
+			val contentType = context.request().getHeader("Content-Type") ?: ""
+
+			val text: String?
+			val attachmentPath: String?
+
+			if (contentType.startsWith("multipart/form-data")) {
+				text = context.request().getFormAttribute("text")
+				attachmentPath = context.fileUploads().firstOrNull()?.let { storeUploadedFile(it) }
+			} else {
+				val body: JsonObject = context.bodyAsJson
+				text = body.getString("text")
+				attachmentPath = body.getString("attachmentPath")
+			}
 
 			if (text == null || text.isEmpty()) {
 				context.response().apply {
