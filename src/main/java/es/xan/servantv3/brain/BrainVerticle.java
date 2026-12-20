@@ -53,6 +53,13 @@ public class BrainVerticle extends AbstractServantVerticle {
     // Injecting it fresh on every single turn here instead means it is never wrong.
     private static final DateTimeFormatter NOW_FORMATTER = DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm:ss");
 
+    // mcpServerUrl (below) points at this same Servant's own MCP/SSE endpoint (WebServerVerticle),
+    // which may still not be listening this early in the boot - retrying instead of giving up once
+    // avoids the chatbot staying permanently broken (mSessions/runner never set) just because that
+    // endpoint came up a few seconds late.
+    private static final long INITIAL_STARTUP_DELAY_MS = 30000;
+    private static final long RETRY_DELAY_MS = 15000;
+    private static final int MAX_MCP_LOAD_RETRIES = 2;
 
     private LlmAgent rootAgent;
     private InMemoryRunner runner;
@@ -72,53 +79,62 @@ public class BrainVerticle extends AbstractServantVerticle {
         super.start();
 
         this.mConfiguration = Vertx.currentContext().config().getJsonObject("BrainVerticle");
+
+        this.vertx.setTimer(INITIAL_STARTUP_DELAY_MS, id -> startAgent(0));
+    }
+
+    private void startAgent(int attempt) {
+        LOGGER.info("Starting agent... (attempt {})", attempt + 1);
+
         final JsonObject config = this.mConfiguration;
 
-        this.vertx.setTimer(15000, id -> {
-            LOGGER.info("Starting agent...");
+        String model = this.mConfiguration.getString("model");
+        String apiKey = this.mConfiguration.getString("secret");
 
-            String model = this.mConfiguration.getString("model");
-            String apiKey = this.mConfiguration.getString("secret");
+        String mcpServerUrl = this.mConfiguration.getString("mcpServerUrl");
+        String a2aManagerHost = this.mConfiguration.getString("managerA2AHost");
 
-            String mcpServerUrl = this.mConfiguration.getString("mcpServerUrl");
-            String a2aManagerHost = this.mConfiguration.getString("managerA2AHost");
+        OpenAiChatModel dmrChatModel = OpenAiChatModel.builder()
+                .modelName(model)
+                .temperature(0D)
+                .apiKey(apiKey)
+                .build();
 
-            OpenAiChatModel dmrChatModel = OpenAiChatModel.builder()
-                    .modelName(model)
-                    .temperature(0D)
-                    .apiKey(apiKey)
-                    .build();
+        LOGGER.info("loading tools from url [{}]", mcpServerUrl);
+        SseServerParameters params = SseServerParameters.builder().url(mcpServerUrl).build();
 
-            LOGGER.info("loading tools from url [{}]", mcpServerUrl);
-            SseServerParameters params = SseServerParameters.builder().url(mcpServerUrl).build();
+        McpToolset mcpToolset = new McpToolset(params, new ObjectMapper());
+        Flowable<BaseTool> tools = mcpToolset.getTools(null);
 
-            McpToolset mcpToolset = new McpToolset(params, new ObjectMapper());
-            Flowable<BaseTool> tools = mcpToolset.getTools(null);
+        List<BaseTool> allTools = new ArrayList<>();
+        allTools.add(A2ATool.builder(a2aManagerHost, "/a2a/manager/.well-known/agent-card.json"));
 
-            List<BaseTool> allTools = new ArrayList<>();
-            allTools.add(A2ATool.builder(a2aManagerHost, "/a2a/manager/.well-known/agent-card.json"));
+        tools.subscribeWith(new DisposableSubscriber<BaseTool>() {
+            @Override
+            public void onNext(BaseTool baseTool) {
+                LOGGER.info("adding Tool [{}]", baseTool);
+                allTools.add(baseTool);
+            }
 
-            tools.subscribeWith(new DisposableSubscriber<BaseTool>() {
-                @Override
-                public void onNext(BaseTool baseTool) {
-                    LOGGER.info("adding Tool [{}]", baseTool);
-                    allTools.add(baseTool);
+            @Override
+            public void onError(Throwable throwable) {
+                if (attempt < MAX_MCP_LOAD_RETRIES) {
+                    LOGGER.warn("cannot load MCP tools from [{}] (attempt {}), retrying in {}ms: {}",
+                            mcpServerUrl, attempt + 1, RETRY_DELAY_MS, throwable.getMessage());
+                    vertx.setTimer(RETRY_DELAY_MS, retryId -> startAgent(attempt + 1));
+                } else {
+                    LOGGER.error("cannot load MCP tools from [{}] after {} attempts, giving up: {}",
+                            mcpServerUrl, attempt + 1, throwable.getMessage(), throwable);
                 }
+            }
 
-                @Override
-                public void onError(Throwable throwable) {
-                    LOGGER.warn(throwable.getMessage(), throwable);
-                }
-
-                @Override
-                public void onComplete() {
-                    create_root_agent(dmrChatModel, config, allTools);
-                }
-            });
-
-            LOGGER.info("Started brainVerticle");
+            @Override
+            public void onComplete() {
+                create_root_agent(dmrChatModel, config, allTools);
+            }
         });
 
+        LOGGER.info("Started brainVerticle");
     }
 
     private void create_root_agent(OpenAiChatModel dmrChatModel, JsonObject config, List<BaseTool> allTools) {
@@ -194,7 +210,20 @@ public class BrainVerticle extends AbstractServantVerticle {
 
     public void process_message(TextMessage parrotMessage, Message<Object> msg) {
         String user = parrotMessage.getUser();
-        Session session = this.mSessions.get(user);
+
+        if (this.runner == null) {
+            MessageBuilder.ReplyBuilder builder = new MessageBuilder.ReplyBuilder();
+            builder.setError();
+            builder.setMessage("El asistente todavía se está inicializando, prueba de nuevo en unos segundos.");
+            msg.reply(builder.build());
+            return;
+        }
+
+        // Not every user is necessarily pre-provisioned by create_root_agent (e.g. not listed in
+        // BrainVerticle.users, or this message raced that one-time startup step) - create the
+        // session on demand rather than NPE-ing on a lookup miss.
+        Session session = this.mSessions.computeIfAbsent(user,
+                u -> runner.sessionService().createSession("servant_assistant", u).blockingGet());
 
         String dateContext = "Fecha y hora actual: " + LocalDateTime.now().format(NOW_FORMATTER) + "\n\n";
         Content userMsg = Content.fromParts(Part.fromText(dateContext + parrotMessage.getMessage()));
