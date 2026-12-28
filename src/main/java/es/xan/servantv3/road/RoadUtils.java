@@ -1,12 +1,7 @@
 package es.xan.servantv3.road;
 
-import com.google.common.base.Strings;
 import com.google.common.collect.Lists;
-import com.google.maps.model.EncodedPolyline;
-import com.google.maps.model.LatLng;
 import es.xan.servantv3.JsonUtils;
-import es.xan.servantv3.ServantException;
-import es.xan.servantv3.messages.DGTMessage;
 import io.vertx.core.json.JsonArray;
 import io.vertx.core.json.JsonObject;
 import io.vertx.core.net.impl.URIDecoder;
@@ -15,38 +10,37 @@ import org.apache.http.Header;
 import org.apache.http.HttpEntity;
 import org.apache.http.client.config.CookieSpecs;
 import org.apache.http.client.config.RequestConfig;
+import org.apache.http.client.entity.EntityBuilder;
 import org.apache.http.client.methods.CloseableHttpResponse;
 import org.apache.http.client.methods.HttpGet;
+import org.apache.http.client.methods.HttpPost;
 import org.apache.http.client.utils.URIBuilder;
+import org.apache.http.entity.ContentType;
 import org.apache.http.impl.client.CloseableHttpClient;
 import org.apache.http.impl.client.HttpClients;
 import org.apache.http.util.EntityUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.w3c.dom.Document;
-import org.w3c.dom.Element;
-import org.w3c.dom.NodeList;
-import org.xml.sax.InputSource;
-import org.xml.sax.SAXException;
 
-import javax.xml.parsers.DocumentBuilder;
-import javax.xml.parsers.DocumentBuilderFactory;
-import javax.xml.parsers.ParserConfigurationException;
 import java.io.IOException;
-import java.io.StringReader;
 import java.net.URI;
 import java.net.URISyntaxException;
-import java.net.URLEncoder;
-import java.time.LocalDateTime;
-import java.time.format.DateTimeFormatter;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
-import static es.xan.servantv3.ThrowingUtils.retry3times;
-import static es.xan.servantv3.ThrowingUtils.throwingSuplierWrapper;
-
+/**
+ * Resolves a shared Google Maps route into the sequence of DGT-tracked roads it uses, and
+ * fetches/filters the DGT's "etraffic" live situations feed against that route.
+ *
+ * The DGT retired its old infocar.dgt.es/etraffic/BuscarElementos endpoint (it now just
+ * redirects to a new SPA at etraffic.dgt.es/etrafficWEB/); the real data now comes from
+ * POST https://etraffic.dgt.es/etrafficWEB/api/cache/getFilteredData, whose response body is
+ * base64 + a trivial fixed-key XOR (not real security, just light obfuscation against casual
+ * scraping - reversed by {@link #decodeResponse(String)}).
+ */
 public class RoadUtils {
     private static final Logger LOGGER = LoggerFactory.getLogger(RoadUtils.class);
 
@@ -60,179 +54,315 @@ public class RoadUtils {
                 .build();
     }
 
-    public static List<Window> composeWindows(String message) throws IOException, URISyntaxException {
+    /** Within this distance an incident's geometry counts as "on our route", not just on the same road. */
+    public static final double DEFAULT_BUFFER_KM = 0.6;
 
+    private static final String DGT_FILTERED_DATA_URL = "https://etraffic.dgt.es/etrafficWEB/api/cache/getFilteredData";
+    private static final List<String> FILTROS_VIA = Arrays.asList(
+            "Carreteras cortadas", "Tráfico lento", "Circulación restringida",
+            "Desvíos y embolsamientos", "Otras vialidades");
+    private static final List<String> FILTROS_CAUSA = Arrays.asList(
+            "Obras", "Accidente", "Meteorológicos", "Restricciones de circulación", "Otras incidencias");
+    private static final int XOR_KEY = 'f';
+
+    // ---------------------------------------------------------------------
+    // Entry point: shared Google Maps link -> ordered list of road segments
+    // ---------------------------------------------------------------------
+
+    public static List<RouteSegment> composeRoute(String message) throws IOException, URISyntaxException {
         String gMapURL = _extractRequest(message);
         LOGGER.info("extracted [{}]", gMapURL);
 
-        if (gMapURL == null)
-            return null;
+        if (gMapURL == null) return null;
 
-        List<Window> windowList = retry3times(
-                () -> {
+        Pair<TrackPoint, TrackPoint> extremes = _resolveSourceAndOrigin(gMapURL);
+        if (extremes == null) return null;
 
-                    List<Window> output = new ArrayList<>();
+        List<RoadStep> steps = resolveRouteSteps(extremes.getLeft(), extremes.getRight());
+        LOGGER.info("route resolved into [{}] steps", steps.size());
 
-                    String trkpt = _resolveGPXfromGoogleMap(gMapURL);
-                    Window current = null;
-                    List<RoadUtils. TrackPoint> points = throwingSuplierWrapper(() -> parseXML(trkpt));
-                    LOGGER.info("Identified [{}] points", points.size());
+        List<RouteSegment> segments = groupStepsIntoSegments(steps);
+        LOGGER.info("grouped into [{}] road segments: {}", segments.size(),
+                segments.stream().map(it -> it.carretera).distinct().collect(Collectors.toList()));
 
-                    for (TrackPoint point : points) {
-                        if (current == null) {
-                            current = new Window(point.lat, point.lon);
-                            output.add(current);
-                        }
-
-                        double distance = current.calculateDistance(point);
-                        if (distance > 2) {
-                            current = new Window(point.lat, point.lon);
-                            output.add(current);
-                        }
-                    }
-
-                    return output;
-                },
-                (List<Window> output) -> output != null && output.size() > 0
-        );
-
-
-        windowList = null;
-        if (windowList == null) {
-            Pair<TrackPoint, TrackPoint> extremes = _resolveSourceAndOrigin(gMapURL);
-            List<TrackPoint> trackPoints = graphhopperRoute(extremes.getLeft(), extremes.getRight());
-
-            windowList = new ArrayList<>();
-            LOGGER.info("graphhopper route points [{}]", trackPoints.size());
-
-            Window current = null;
-            for (TrackPoint point : trackPoints) {
-                if (current == null) {
-                    current = new Window(point.lat, point.lon);
-                    windowList.add(current);
-                }
-
-                double distance = current.calculateDistance(point);
-                if (distance > 0.2) {
-                    current = new Window(point.lat, point.lon);
-                    windowList.add(current);
-                }
-            }
-        }
-
-        return windowList;
+        return segments;
     }
 
-    private static String toParameter(TrackPoint point) {
-        return Double.toString(point.lat) + "," + Double.toString(point.lon);
+    private static String toLonLat(TrackPoint point) {
+        return Double.toString(point.lon) + "," + Double.toString(point.lat);
     }
 
-    private static List<String> routingOpenstreetmap(TrackPoint from, TrackPoint to) throws URISyntaxException, IOException {
-        List<String> output = new ArrayList<>();
+    static List<RoadStep> resolveRouteSteps(TrackPoint from, TrackPoint to) throws URISyntaxException, IOException {
+        List<RoadStep> output = new ArrayList<>();
 
-        StringBuilder uriPath = new StringBuilder("https://routing.openstreetmap.de/routed-car/route/v1/driving/");
-        uriPath.append(toParameter(from));
-        uriPath.append(";");
-        uriPath.append(toParameter(to));
-
-        URI uri = new URIBuilder(uriPath.toString())
+        URI uri = new URIBuilder("https://routing.openstreetmap.de/routed-car/route/v1/driving/"
+                + toLonLat(from) + ";" + toLonLat(to))
                 .addParameter("overview", "false")
-                .addParameter("geometries", "polyline")
+                .addParameter("geometries", "geojson")
                 .addParameter("steps", "true")
                 .build();
 
         HttpGet request = new HttpGet(uri);
-
         request.addHeader("Accept", "application/json");
-        request.addHeader("Accept-Language", "es-ES,es;q=0.9");
 
         try (CloseableHttpResponse response = sHttpClient.execute(request)) {
             int statusCode = response.getStatusLine().getStatusCode();
-            LOGGER.info("Response routingOpenstreetmap status code: [{}]", statusCode);
+            LOGGER.info("resolveRouteSteps status code: [{}]", statusCode);
 
-            if (statusCode == 200) {
-                HttpEntity entity = response.getEntity();
-                if (entity != null) {
-                    String jsonString = EntityUtils.toString(entity);
-                    JsonObject object = new JsonObject(jsonString);
-                    JsonObject path = object.getJsonArray("routes").getJsonObject(0);
+            HttpEntity entity = response.getEntity();
+            if (entity == null || statusCode != 200) return output;
 
-                    JsonArray steps = path.getJsonArray("steps");
+            JsonObject root = new JsonObject(EntityUtils.toString(entity));
+            if (!"Ok".equals(root.getString("code"))) return output;
 
-                    for (int i=0;i < steps.size(); i++) {
-                        JsonObject step = steps.getJsonObject(i);
-                        String name = step.getString("name");
-                        if (!Strings.isNullOrEmpty(name)) output.add(name);
+            JsonArray steps = root.getJsonArray("routes").getJsonObject(0)
+                    .getJsonArray("legs").getJsonObject(0)
+                    .getJsonArray("steps");
 
-                        String ref = step.getString("ref");
-                        if (!Strings.isNullOrEmpty(ref)) output.add(ref);
-                    }
+            for (int i = 0; i < steps.size(); i++) {
+                JsonObject step = steps.getJsonObject(i);
+                String ref = step.getString("ref", "");
+
+                JsonArray coordinates = step.getJsonObject("geometry").getJsonArray("coordinates");
+                List<TrackPoint> points = toTrackPoints(coordinates);
+
+                output.add(new RoadStep(ref, points));
+            }
+        }
+
+        return output;
+    }
+
+    /** Merges consecutive steps that share the same road ref into one segment; unnamed/unreferenced steps (city streets) break the chain. */
+    static List<RouteSegment> groupStepsIntoSegments(List<RoadStep> steps) {
+        List<RouteSegment> output = new ArrayList<>();
+
+        RouteSegment current = null;
+        for (RoadStep step : steps) {
+            if (step.ref == null || step.ref.isEmpty()) {
+                current = null;
+                continue;
+            }
+
+            if (current == null || !current.carretera.equals(step.ref)) {
+                current = new RouteSegment(step.ref);
+                output.add(current);
+            }
+
+            current.points.addAll(step.points);
+        }
+
+        return output;
+    }
+
+    // ---------------------------------------------------------------------
+    // DGT live situations feed
+    // ---------------------------------------------------------------------
+
+    public static List<DGTSituationRecord> fetchActiveIncidents() throws IOException {
+        HttpPost request = new HttpPost(DGT_FILTERED_DATA_URL);
+        request.addHeader("Accept", "application/json, text/plain, */*");
+        request.addHeader("Origin", "https://etraffic.dgt.es");
+        request.addHeader("Referer", "https://etraffic.dgt.es/etrafficWEB/");
+
+        JsonObject body = new JsonObject();
+        body.put("filtrosVia", FILTROS_VIA);
+        body.put("filtrosCausa", FILTROS_CAUSA);
+        request.setEntity(EntityBuilder.create()
+                .setText(body.encode())
+                .setContentType(ContentType.APPLICATION_JSON)
+                .build());
+
+        try (CloseableHttpResponse response = sHttpClient.execute(request)) {
+            int statusCode = response.getStatusLine().getStatusCode();
+            LOGGER.info("fetchActiveIncidents status code: [{}]", statusCode);
+
+            HttpEntity entity = response.getEntity();
+            if (entity == null || statusCode != 200) return new ArrayList<>();
+
+            String decoded = decodeResponse(EntityUtils.toString(entity));
+            FilteredDataResponse parsed = JsonUtils.toBean(decoded, FilteredDataResponse.class);
+
+            return parsed != null && parsed.situationsRecords != null ? parsed.situationsRecords : new ArrayList<>();
+        }
+    }
+
+    /** Reverses the DGT API's response obfuscation: base64, then XOR every byte with a fixed key. */
+    static String decodeResponse(String base64Body) {
+        byte[] decoded = Base64.getDecoder().decode(base64Body.trim());
+        byte[] xored = new byte[decoded.length];
+        for (int i = 0; i < decoded.length; i++) {
+            xored[i] = (byte) (decoded[i] ^ XOR_KEY);
+        }
+        return new String(xored, StandardCharsets.UTF_8);
+    }
+
+    // ---------------------------------------------------------------------
+    // Filtering: which incidents actually affect our route
+    // ---------------------------------------------------------------------
+
+    public static List<DGTSituationRecord> resolveIncidentsOnRoute(List<RouteSegment> segments, List<DGTSituationRecord> allIncidents) {
+        return resolveIncidentsOnRoute(segments, allIncidents, DEFAULT_BUFFER_KM);
+    }
+
+    static List<DGTSituationRecord> resolveIncidentsOnRoute(List<RouteSegment> segments, List<DGTSituationRecord> allIncidents, double bufferKm) {
+        Map<String, DGTSituationRecord> output = new LinkedHashMap<>();
+
+        for (RouteSegment segment : segments) {
+            for (DGTSituationRecord record : allIncidents) {
+                if (output.containsKey(record.situationId)) continue;
+
+                if (isRelevant(record, segment, bufferKm)) {
+                    output.put(record.situationId, record);
                 }
             }
         }
 
-        output.forEach(it -> LOGGER.info("location: [{}]", it));
-
-        return output;
-
-
-
+        return new ArrayList<>(output.values());
     }
 
-    private static List<TrackPoint> graphhopperRoute(TrackPoint from, TrackPoint to) throws URISyntaxException, IOException {
+    static boolean isRelevant(DGTSituationRecord record, RouteSegment segment, double bufferKm) {
+        if (!sameRoad(segment.carretera, record.carretera)) return false;
+
+        List<TrackPoint> incidentPoints = parseGeometry(record.geometria);
+        if (incidentPoints.isEmpty()) return false;
+
+        double minDistance = Double.MAX_VALUE;
+        for (TrackPoint incidentPoint : incidentPoints) {
+            for (TrackPoint routePoint : segment.points) {
+                minDistance = Math.min(minDistance, distanceKm(incidentPoint, routePoint));
+            }
+        }
+
+        if (minDistance > bufferKm) return false;
+
+        return isSameDirection(record, incidentPoints, segment.points);
+    }
+
+    /**
+     * OSRM sometimes tags a stretch as e.g. "A-5R" (a collector/frontage carriageway) where the
+     * DGT just calls the whole thing "A-5" - comparing refs with a trailing letter stripped
+     * catches that without hardcoding every such pair. The proximity check that follows is what
+     * actually keeps this safe: a mismatched-but-similar ref only matches if its incident's
+     * geometry is genuinely within bufferKm of our route.
+     */
+    static boolean sameRoad(String routeRef, String incidentRef) {
+        if (routeRef == null || incidentRef == null) return false;
+        if (routeRef.equals(incidentRef)) return true;
+        return stripTrailingLetter(routeRef).equals(stripTrailingLetter(incidentRef));
+    }
+
+    private static String stripTrailingLetter(String ref) {
+        return ref.replaceAll("[A-Za-z]$", "");
+    }
+
+    /**
+     * On a divided road, "sentido" tells us which carriageway the incident affects. The DGT
+     * doesn't expose a separate "this is the forward/backward point" flag, so instead we compare
+     * the order in which OUR route visits the incident's own geometry endpoints: if we reach its
+     * first point before its last point, we're travelling the same way that geometry was recorded
+     * (assumed to be consistently pkIni-end -> pkFin-end), so it affects us. When that can't be
+     * determined (single-point geometry, or both ends equally close to the same spot) we default
+     * to including it rather than silently hiding a possible warning.
+     */
+    static boolean isSameDirection(DGTSituationRecord record, List<TrackPoint> incidentPoints, List<TrackPoint> routePoints) {
+        String sentido = record.sentido;
+        if (sentido == null || "both".equals(sentido) || "unknown".equals(sentido)) return true;
+        if (incidentPoints.size() < 2) return true;
+
+        int idxStart = nearestIndex(incidentPoints.get(0), routePoints);
+        int idxEnd = nearestIndex(incidentPoints.get(incidentPoints.size() - 1), routePoints);
+        if (idxStart == idxEnd) return true;
+
+        return idxStart < idxEnd;
+    }
+
+    static int nearestIndex(TrackPoint point, List<TrackPoint> routePoints) {
+        int best = 0;
+        double bestDistance = Double.MAX_VALUE;
+
+        for (int i = 0; i < routePoints.size(); i++) {
+            double distance = distanceKm(point, routePoints.get(i));
+            if (distance < bestDistance) {
+                bestDistance = distance;
+                best = i;
+            }
+        }
+
+        return best;
+    }
+
+    static List<TrackPoint> parseGeometry(String geoJson) {
         List<TrackPoint> output = new ArrayList<>();
+        if (geoJson == null || geoJson.isEmpty()) return output;
 
-        URI uri = new URIBuilder("https://graphhopper.com/api/1/route")
-                .addParameter("vehicle", "car")
-                .addParameter("locale", "es")
-                .addParameter("key", "LijBPDQGfu7Iiq80w3HzwB4RUDJbMbhs6BU0dEnn")
-                .addParameter("elevation", "false")
-                .addParameter("instructions", "true")
-                .addParameter("turn_costs", "true")
-                .addParameter("point", toParameter(from))
-                .addParameter("point", toParameter(to))
-                .build();
+        JsonObject root = new JsonObject(geoJson);
+        String type = root.getString("type");
+        JsonArray coordinates = root.getJsonArray("coordinates");
 
-        HttpGet request = new HttpGet(uri);
-
-        request.addHeader("Accept", "application/json");
-        request.addHeader("Accept-Language", "es-ES,es;q=0.9");
-        request.addHeader("Accept-Encoding", "gzip, deflate, br, zstd");
-
-        try (CloseableHttpResponse response = sHttpClient.execute(request)) {
-            int statusCode = response.getStatusLine().getStatusCode();
-            LOGGER.info("graphhopperRoute Response status code: [{}]", statusCode);
-
-            if (statusCode == 200) {
-                HttpEntity entity = response.getEntity();
-                if (entity != null) {
-                    String jsonString = EntityUtils.toString(entity);
-
-                    JsonObject object = new JsonObject(jsonString);
-                    JsonObject path = (JsonObject) object.getJsonArray("paths").getJsonObject(0);
-                    String points = path.getString("points");
-
-                    EncodedPolyline polyline = new EncodedPolyline(points);
-                    for (LatLng item : polyline.decodePath()) {
-                        TrackPoint point = new TrackPoint(item.lat, item.lng);
-                        output.add(point);
-                    }
-                }
+        if ("MultiLineString".equals(type)) {
+            for (int i = 0; i < coordinates.size(); i++) {
+                output.addAll(toTrackPoints(coordinates.getJsonArray(i)));
             }
+        } else if ("LineString".equals(type)) {
+            output.addAll(toTrackPoints(coordinates));
+        } else if ("Point".equals(type)) {
+            output.add(new TrackPoint(coordinates.getDouble(1), coordinates.getDouble(0)));
         }
 
         return output;
     }
+
+    private static List<TrackPoint> toTrackPoints(JsonArray lonLatPairs) {
+        List<TrackPoint> output = new ArrayList<>();
+        for (int i = 0; i < lonLatPairs.size(); i++) {
+            JsonArray pair = lonLatPairs.getJsonArray(i);
+            output.add(new TrackPoint(pair.getDouble(1), pair.getDouble(0)));
+        }
+        return output;
+    }
+
+    static double distanceKm(TrackPoint a, TrackPoint b) {
+        final int R = 6371;
+        double lat1 = Math.toRadians(a.lat);
+        double lon1 = Math.toRadians(a.lon);
+        double lat2 = Math.toRadians(b.lat);
+        double lon2 = Math.toRadians(b.lon);
+
+        double dLat = lat2 - lat1;
+        double dLon = lon2 - lon1;
+
+        double sinLat = Math.sin(dLat / 2);
+        double sinLon = Math.sin(dLon / 2);
+
+        double h = sinLat * sinLat + Math.cos(lat1) * Math.cos(lat2) * sinLon * sinLon;
+        double c = 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+
+        return R * c;
+    }
+
+    // ---------------------------------------------------------------------
+    // Diffing between checks: only the newly-appeared incidents get notified
+    // ---------------------------------------------------------------------
+
+    public static List<DGTSituationRecord> resolveNewIncidents(List<DGTSituationRecord> previous, List<DGTSituationRecord> current) {
+        Set<String> previousIds = previous.stream().map(it -> it.situationId).collect(Collectors.toSet());
+
+        return current.stream()
+                .filter(it -> !previousIds.contains(it.situationId))
+                .collect(Collectors.toList());
+    }
+
+    // ---------------------------------------------------------------------
+    // Resolving the shared Google Maps link into origin/destination coordinates
+    // ---------------------------------------------------------------------
 
     private static Pair<TrackPoint, TrackPoint> _resolveSourceAndOrigin(String gMapURL) throws IOException, URISyntaxException {
         HttpGet request = new HttpGet(gMapURL);
 
         CloseableHttpClient instance = HttpClients.custom().disableRedirectHandling().build();
 
-        Pair<String,String> extremes = null;
         try (CloseableHttpResponse response = instance.execute(request)) {
-            // Process the response here
-            // For example, you can get the response status code
             int statusCode = response.getStatusLine().getStatusCode();
             LOGGER.info("_resolveSourceAndOrigin response status code: [{}]", statusCode);
 
@@ -258,15 +388,12 @@ public class RoadUtils {
 
                 return Pair.of(trackPoints.get(0), trackPoints.get(1));
             } else {
-                LOGGER.warn("statusCode", statusCode);
+                LOGGER.warn("unexpected statusCode [{}] resolving the shared link", statusCode);
             }
-
-
         }
 
         return null;
     }
-
 
     private static List<TrackPoint> resolveTrackPonts(List<String> extremes) throws URISyntaxException, IOException {
         List<TrackPoint> output = new ArrayList<>();
@@ -287,9 +414,6 @@ public class RoadUtils {
                 request.setURI(uri);
 
                 try (CloseableHttpResponse response = sHttpClient.execute(request)) {
-                    int statusCode = response.getStatusLine().getStatusCode();
-                    System.out.println("Response status code: " + statusCode);
-
                     HttpEntity entity = response.getEntity();
                     if (entity != null) {
                         JsonObject jsonObject = null;
@@ -322,92 +446,7 @@ public class RoadUtils {
             String lat = matcher.group(1);
             String lon = matcher.group(4);
 
-            TrackPoint point = new TrackPoint(Double.parseDouble(lat), Double.parseDouble(lon));
-
-            return point;
-        }
-
-        return null;
-    }
-
-    public static List<TrackPoint> parseXML(String xmlString) throws ParserConfigurationException, IOException, SAXException {
-        List<TrackPoint> trackPoints = new ArrayList<>();
-
-        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
-        DocumentBuilder builder = factory.newDocumentBuilder();
-        InputSource is = new InputSource(new StringReader(xmlString));
-        Document document = builder.parse(is);
-
-        NodeList trkptNodes = document.getElementsByTagName("trkpt");
-        for (int i = 0; i < trkptNodes.getLength(); i++) {
-            Element trkptElement = (Element) trkptNodes.item(i);
-            double lat = Double.parseDouble(trkptElement.getAttribute("lat"));
-            double lon = Double.parseDouble(trkptElement.getAttribute("lon"));
-            trackPoints.add(new TrackPoint(lat, lon));
-        }
-
-        return trackPoints;
-    }
-
-
-    public static class TrackPoint {
-        private double lat;
-        private double lon;
-
-
-        public TrackPoint(double lat, double lon) {
-            this.lat = lat;
-            this.lon = lon;
-        }
-    }
-
-
-    private static String resolveCurrentDateTimeFormatted() {
-        LocalDateTime currentDateTime = LocalDateTime.now();
-        DateTimeFormatter formatter = DateTimeFormatter.ofPattern("yyyyMMdd_HHmmss");
-        return currentDateTime.format(formatter);
-    }
-
-    private static String _resolveGPXfromGoogleMap(String gMapURL) throws ServantException {
-        LOGGER.info("_resolveGPXfromGoogleMap...");
-        // maps.app.goo.gl%2FLtLS3sGiDrtjtGHR6
-        String withoutHttps = gMapURL.substring(8);
-        final String withoutHttps_2 = withoutHttps.split("\\?")[0];
-        String encodedMapURL = throwingSuplierWrapper(() -> URLEncoder.encode(withoutHttps_2, "UTF-8"));
-
-        String strDate = resolveCurrentDateTimeFormatted();
-
-        try {
-            HttpGet request = new HttpGet("https://mapstogpx.com/load.php?d=default&lang=en&elev=off&tmode=off&pttype=fixed&o=gpx&cmt=off&desc=off&descasname=off&w=on&dtstr=" + strDate + "&gdata=" + encodedMapURL);
-            request.addHeader("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.7");
-            request.addHeader("Accept-Language", "es-ES,es;q=0.9");
-            request.addHeader("Connection", "keep-alive");
-            request.addHeader("Referer", "https://mapstogpx.com/");
-            request.addHeader("Sec-Fetch-Dest", "document");
-            request.addHeader("Sec-Fetch-Mode", "navigate");
-            request.addHeader("Sec-Fetch-Site", "same-origin");
-            request.addHeader("Sec-Fetch-User", "?1");
-            request.addHeader("Upgrade-Insecure-Requests", "1");
-            request.addHeader("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36");
-            request.addHeader("sec-ch-ua", "\"Google Chrome\";v=\"123\", \"Not:A-Brand\";v=\"8\", \"Chromium\";v=\"123\"");
-            request.addHeader("sec-ch-ua-mobile", "?0");
-            request.addHeader("sec-ch-ua-platform", "\"Windows\"");
-
-            try (CloseableHttpResponse response = sHttpClient.execute(request)) {
-                // Process the response here
-                // For example, you can get the response status code
-                int statusCode = response.getStatusLine().getStatusCode();
-                LOGGER.info("Response status code: [{}]", statusCode);
-
-                HttpEntity entity = response.getEntity();
-                if (entity != null) {
-                    return EntityUtils.toString(entity);
-                }
-            }
-        } catch (IOException e) {
-            e.printStackTrace();
-        } finally {
-            LOGGER.info("_resolveGPXfromGoogleMap");
+            return new TrackPoint(Double.parseDouble(lat), Double.parseDouble(lon));
         }
 
         return null;
@@ -418,149 +457,102 @@ public class RoadUtils {
         Pattern pattern = Pattern.compile(regex);
         Matcher matcher = pattern.matcher(input);
 
-        // Iterate through the matches and print them
         while (matcher.find()) {
-            String httpsUrl = matcher.group();
-            return httpsUrl;
+            return matcher.group();
         }
 
         return null;
     }
 
-    public static List<Pair<DGTMessage, List<Window>>> resolveInfo(List<Window> windows) throws IOException {
-        Map<String, DGTMessage> messageIndex = new HashMap<>();
-        Map<String, List<Window>> messageWindows = new HashMap<>();
+    // ---------------------------------------------------------------------
+    // Model
+    // ---------------------------------------------------------------------
 
-        for (Window item : windows) {
-            List<DGTMessage> items = resolveItemsFromWindow(item);
-            items.forEach(it -> {
-                messageIndex.put(it.getCodEle(), it);
-                List<Window> windowList = messageWindows.getOrDefault(it.getCodEle(), new ArrayList<>());
-                windowList.add(item);
-            });
+    public static class TrackPoint {
+        final double lat;
+        final double lon;
+
+        public TrackPoint(double lat, double lon) {
+            this.lat = lat;
+            this.lon = lon;
         }
 
-        List<Pair<DGTMessage, List<Window>>> output = new ArrayList<>();
+        public double getLat() { return lat; }
+        public double getLon() { return lon; }
 
-        for (Map.Entry<String, DGTMessage> entry : messageIndex.entrySet()) {
-            output.add(Pair.of(entry.getValue(), messageWindows.getOrDefault(entry.getKey(), new ArrayList<>())));
+        @Override
+        public String toString() {
+            return lat + "," + lon;
         }
-
-        return output;
     }
 
-    public static Changes resolveChanges(List<Pair<DGTMessage, List<Window>>> current, List<Pair<DGTMessage, List<Window>>> news) {
-        Changes output = new Changes();
+    static class RoadStep {
+        final String ref;
+        final List<TrackPoint> points;
 
-        Map<String, Pair<DGTMessage, List<RoadUtils.Window>>> index = news.stream().collect(Collectors.toMap(it -> it.getLeft().getCodEle(), it -> it));
-
-        Set<String> visited = new HashSet<>();
-        for (Pair<DGTMessage, List<RoadUtils.Window>> item : current) {
-            String code = item.getLeft().getCodEle();
-
-            if (index.containsKey(code)) {
-                Pair<DGTMessage, List<RoadUtils.Window>> messageListPair = index.get(code);
-                String newMessage = messageListPair.getLeft().getDescripcion();
-                String oldMessage = item.getLeft().getDescripcion();
-                if (!newMessage.equals(oldMessage)) {
-                    output.candidateToUpdate.add(code);
-                }
-            } else {
-                output.candidateToRemove.add(code);
-            }
-
-            visited.add(code);
+        RoadStep(String ref, List<TrackPoint> points) {
+            this.ref = ref;
+            this.points = points;
         }
-
-        for (Map.Entry<String, Pair<DGTMessage, List<RoadUtils.Window>>> entry : index.entrySet()) {
-            if (!visited.contains(entry.getKey())) {
-                output.candidateToAdded.add(entry.getKey());
-                output.candidateToNotify.add(entry.getKey());
-            }
-        }
-
-        return output;
     }
 
-    public static class Changes {
-        Set<String> candidateToUpdate = new TreeSet<>();
-        Set<String> candidateToNotify = new TreeSet<>();
-        Set<String> candidateToRemove = new TreeSet<>();
-        Set<String> candidateToAdded = new TreeSet<>();
+    public static class RouteSegment {
+        final String carretera;
+        final List<TrackPoint> points = new ArrayList<>();
 
-    }
-
-    private static List<DGTMessage> resolveItemsFromWindow(Window item) throws IOException {
-        HttpGet request = new HttpGet("https://infocar.dgt.es/etraffic/BuscarElementos?" +
-                "latNS=" + item.firstLat + "&longNS=" + item.firstLon +
-                "&latSW=" + item.lastLat + "&longSW=" + item.lastLon +
-                "&zoom=6&accion=getElementos&Camaras=true&SensoresTrafico=true&SensoresMeteorologico=true" +
-                "&Paneles=true&Radares=true&IncidenciasRETENCION=true&IncidenciasOBRAS=true&IncidenciasMETEOROLOGICA=true&IncidenciasPUERTOS=true" +
-                "&IncidenciasOTROS=true&IncidenciasEVENTOS=true&IncidenciasRESTRICCIONES=true&niveles=true&caracter=acontecimiento");
-
-        request.addHeader("accept", "*/*");
-        request.addHeader("accept-language", "es-ES,es;q=0.9");
-
-        Map<String, DGTMessage> output = new HashMap<>();
-
-        try (CloseableHttpResponse response = sHttpClient.execute(request)) {
-            HttpEntity entity = response.getEntity();
-
-            if (entity != null) {
-                String responseString = EntityUtils.toString(entity);
-                List<DGTMessage> messages = JsonUtils.toListBean(responseString, DGTMessage.class);
-
-                messages.forEach(it -> output.put(it.getCodEle(), it));
-            }
+        RouteSegment(String carretera) {
+            this.carretera = carretera;
         }
 
-        return new ArrayList<>(output.values());
+        public String getCarretera() { return carretera; }
+        public List<TrackPoint> getPoints() { return points; }
     }
 
     public static class TrackingInfo {
-        List<Window> windows;
-        int currentWindowIndex;
-        List<TrackPoint> trackPoint;
-        List<Pair<DGTMessage, List<Window>>> dgtMessages;
+        public List<RouteSegment> segments;
+        public List<DGTSituationRecord> knownIncidents = new ArrayList<>();
     }
 
-    public static class Window {
-        double firstLat;
-        double firstLon;
+    private static class FilteredDataResponse {
+        List<DGTSituationRecord> situationsRecords;
+    }
 
-        double lastLat;
-        double lastLon;
+    /** One row of the DGT's live "situationsRecords" feed - see the class doc for the endpoint. */
+    public static class DGTSituationRecord {
+        public String situationId;
+        public String carretera;
+        public String sentido;
+        public Double pkIni;
+        public Double pkFin;
+        public String causa;
+        public String subcausa;
+        public String municipioIni;
+        public String hacia;
+        public String geometria;
 
-        double centerLat;
-        double centerLon;
+        public String describe() {
+            StringBuilder sb = new StringBuilder();
+            sb.append(carretera != null ? carretera : "?");
 
-        public Window(double lat, double lon) {
-            centerLat = lat;
-            centerLon = lon;
+            if (pkIni != null) {
+                sb.append(" pk ").append(pkIni);
+                if (pkFin != null && !pkFin.equals(pkIni)) {
+                    sb.append("-").append(pkFin);
+                }
+            }
 
-            firstLat = centerLat + 0.03; //0.45;
-            firstLon = centerLon + 0.03; //0.45;
-            lastLat = centerLat - 0.03; //0.45;
-            lastLon = centerLon - 0.03; //0.45;
-        }
+            if (municipioIni != null && !municipioIni.isEmpty()) {
+                sb.append(" (").append(municipioIni).append(")");
+            }
 
-        double calculateDistance(TrackPoint point2) {
-            final int R = 6371; // Radius of the Earth in kilometers
-            double lat1 = Math.toRadians(centerLat);
-            double lon1 = Math.toRadians(centerLon);
-            double lat2 = Math.toRadians(point2.lat);
-            double lon2 = Math.toRadians(point2.lon);
+            sb.append(": ");
+            sb.append(subcausa != null && !subcausa.isEmpty() ? subcausa : causa);
 
-            double dLat = lat2 - lat1;
-            double dLon = lon2 - lon1;
+            if (hacia != null && !hacia.isEmpty()) {
+                sb.append(" hacia ").append(hacia);
+            }
 
-            double a = Math.sin(dLat / 2) * Math.sin(dLat / 2) +
-                    Math.cos(lat1) * Math.cos(lat2) *
-                            Math.sin(dLon / 2) * Math.sin(dLon / 2);
-
-            double c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-
-            return R * c; // Distance in kilometers
+            return sb.toString();
         }
     }
 }
