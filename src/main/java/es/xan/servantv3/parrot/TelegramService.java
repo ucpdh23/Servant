@@ -14,6 +14,8 @@ import org.telegram.telegrambots.meta.api.methods.send.SendDocument;
 import org.telegram.telegrambots.meta.api.methods.send.SendMessage;
 import org.telegram.telegrambots.meta.api.methods.send.SendVideo;
 import org.telegram.telegrambots.meta.api.objects.InputFile;
+import org.telegram.telegrambots.meta.api.objects.Location;
+import org.telegram.telegrambots.meta.api.objects.Message;
 import org.telegram.telegrambots.meta.api.objects.PhotoSize;
 import org.telegram.telegrambots.meta.api.objects.Update;
 import org.telegram.telegrambots.meta.api.objects.Voice;
@@ -53,11 +55,25 @@ public class TelegramService extends TelegramLongPollingBot {
 
 	@Override
 	public void onUpdateReceived(Update update) {
-		Long chatId = update.getMessage().getChatId();
-		
+		// a live-location share's first fix arrives as a normal message, but Telegram sends every
+		// periodic update after that as an edited_message - update.getMessage() stays null for
+		// those, so without this they'd be silently dropped (and NPE before this fix)
+		Message message = update.hasMessage() ? update.getMessage()
+				: update.hasEditedMessage() ? update.getEditedMessage()
+				: null;
+		if (message == null) return;
+
+		Long chatId = message.getChatId();
+
 		for (Entry<String, Object> entry : this.mConversations.entrySet()) {
 			if (entry.getValue().toString().equals(chatId.toString())) {
-				Pair<String, Boolean> messageTextReceived = resolveMessage(update);
+				if (message.hasLocation()) {
+					Location location = message.getLocation();
+					mListener.onLocation(entry.getKey(), location.getLatitude(), location.getLongitude());
+					return;
+				}
+
+				Pair<String, Boolean> messageTextReceived = resolveMessage(message);
 
 				if (messageTextReceived.getLeft().startsWith("Photos#")) {
 					mListener.onFile(entry.getKey(), messageTextReceived.getLeft());
@@ -73,16 +89,16 @@ public class TelegramService extends TelegramLongPollingBot {
 		}
 	}
 
-	private Pair<String, Boolean> resolveMessage(Update update) {
+	private Pair<String, Boolean> resolveMessage(Message message) {
 		String messageTextSent = null;
-		if (update.getMessage().getReplyToMessage() != null) {
-			messageTextSent = update.getMessage().getReplyToMessage().getText();
+		if (message.getReplyToMessage() != null) {
+			messageTextSent = message.getReplyToMessage().getText();
 		}
 
-		if (update.getMessage().hasPhoto()) {
-			String caption = update.getMessage().getCaption();
+		if (message.hasPhoto()) {
+			String caption = message.getCaption();
 
-			List<PhotoSize> photos = update.getMessage().getPhoto();
+			List<PhotoSize> photos = message.getPhoto();
 			String output = "Photos#" + (caption != null? caption : "") + "#";
 			String fileId = null;
 			int maxFileSize = 0;
@@ -97,8 +113,8 @@ public class TelegramService extends TelegramLongPollingBot {
 			output += file.getAbsolutePath();
 
 			return Pair.of(output, Boolean.FALSE);
-		} else if (update.getMessage().hasVoice()) {
-			Voice voice = update.getMessage().getVoice();
+		} else if (message.hasVoice()) {
+			Voice voice = message.getVoice();
 
 			File file = ParrotUtils.downloadAudio("https://api.telegram.org", this.mToken, voice.getFileId(), this.mModeDebug);
 			String transcription = ParrotUtils.transcribe("https://api.wit.ai", this.mWitToken, file);
@@ -112,7 +128,7 @@ public class TelegramService extends TelegramLongPollingBot {
 
 			return Pair.of(messageToCommunicate, Boolean.TRUE);
 		} else {
-			final String messageTextReceived = update.getMessage().getText();
+			final String messageTextReceived = message.getText();
 
 			String messageToCommunicate = (messageTextSent != null)?
 					"source: " + messageTextSent + "\treceived: " + messageTextReceived

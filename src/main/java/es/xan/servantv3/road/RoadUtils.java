@@ -57,6 +57,9 @@ public class RoadUtils {
     /** Within this distance an incident's geometry counts as "on our route", not just on the same road. */
     public static final double DEFAULT_BUFFER_KM = 0.6;
 
+    /** A live-location ping further than this from any point of the route is treated as noise/off-route, not progress. */
+    public static final double MAX_POSITION_JUMP_KM = 3.0;
+
     private static final String DGT_FILTERED_DATA_URL = "https://etraffic.dgt.es/etrafficWEB/api/cache/getFilteredData";
     private static final List<String> FILTROS_VIA = Arrays.asList(
             "Carreteras cortadas", "Tráfico lento", "Circulación restringida",
@@ -339,6 +342,51 @@ public class RoadUtils {
         double c = 2 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
 
         return R * c;
+    }
+
+    // ---------------------------------------------------------------------
+    // Advancing along the route as live-location pings come in from Telegram
+    // ---------------------------------------------------------------------
+
+    /**
+     * Finds the route point closest to a live-location ping and drops everything behind it -
+     * whole segments already travelled, and the already-travelled part of the current one - so
+     * later checks stop re-scanning (and re-notifying about) ground already covered. A ping too
+     * far from the route (GPS noise, or really off the planned route) is ignored rather than
+     * trusted to truncate anything.
+     */
+    public static List<RouteSegment> advancePosition(List<RouteSegment> segments, TrackPoint currentLocation) {
+        return advancePosition(segments, currentLocation, MAX_POSITION_JUMP_KM);
+    }
+
+    static List<RouteSegment> advancePosition(List<RouteSegment> segments, TrackPoint currentLocation, double maxDistanceKm) {
+        int bestSegmentIdx = -1;
+        int bestPointIdx = -1;
+        double bestDistance = Double.MAX_VALUE;
+
+        for (int s = 0; s < segments.size(); s++) {
+            List<TrackPoint> points = segments.get(s).points;
+            for (int p = 0; p < points.size(); p++) {
+                double distance = distanceKm(currentLocation, points.get(p));
+                if (distance < bestDistance) {
+                    bestDistance = distance;
+                    bestSegmentIdx = s;
+                    bestPointIdx = p;
+                }
+            }
+        }
+
+        if (bestSegmentIdx == -1 || bestDistance > maxDistanceKm) return segments;
+
+        RouteSegment current = segments.get(bestSegmentIdx);
+        RouteSegment trimmedCurrent = new RouteSegment(current.carretera);
+        trimmedCurrent.points.addAll(current.points.subList(bestPointIdx, current.points.size()));
+
+        List<RouteSegment> output = new ArrayList<>();
+        output.add(trimmedCurrent);
+        output.addAll(segments.subList(bestSegmentIdx + 1, segments.size()));
+
+        return output;
     }
 
     // ---------------------------------------------------------------------

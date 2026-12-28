@@ -12,6 +12,7 @@ import es.xan.servantv3.thermostat.ThermostatVerticle;
 public enum Events implements Event {
 	PARROT_MESSAGE_RECEIVED(ParrotMessageReceived.class),
 	PARROT_FILE_RECEIVED(VideoMessage.class),
+	PARROT_LOCATION_RECEIVED(LocationReceived.class),
 	PARRONT_AVAILABLE(null),
 	
 	TEMPERATURE_RECEIVED(Temperature.class),

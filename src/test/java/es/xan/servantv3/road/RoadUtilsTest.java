@@ -247,6 +247,51 @@ public class RoadUtilsTest {
     }
 
     // ---------------------------------------------------------------
+    // advancePosition
+    // ---------------------------------------------------------------
+
+    @Test
+    public void advancePosition_trimsTravelledPointsFromTheCurrentSegment() {
+        RoadUtils.RouteSegment segment = segmentOf("A-5", 40.0, 39.8, 39.6, 39.4);
+        List<RoadUtils.RouteSegment> segments = Arrays.asList(segment);
+
+        // closest to index 1 (39.8)
+        List<RoadUtils.RouteSegment> result = RoadUtils.advancePosition(
+                segments, new RoadUtils.TrackPoint(39.799, -4.0), 3.0);
+
+        assertEquals(1, result.size());
+        assertEquals(3, result.get(0).getPoints().size());
+        assertEquals(39.8, result.get(0).getPoints().get(0).getLat(), 0.0001);
+    }
+
+    @Test
+    public void advancePosition_dropsSegmentsEntirelyBehindTheCurrentOne() {
+        RoadUtils.RouteSegment first = segmentOf("A-5", 40.0, 39.8);
+        RoadUtils.RouteSegment second = segmentOf("A-66", 39.0, 38.8);
+        List<RoadUtils.RouteSegment> segments = Arrays.asList(first, second);
+
+        // right on the second segment's first point
+        List<RoadUtils.RouteSegment> result = RoadUtils.advancePosition(
+                segments, new RoadUtils.TrackPoint(39.0, -4.0), 3.0);
+
+        assertEquals(1, result.size());
+        assertEquals("A-66", result.get(0).getCarretera());
+        assertEquals(2, result.get(0).getPoints().size());
+    }
+
+    @Test
+    public void advancePosition_ignoresAPingTooFarFromTheRoute() {
+        RoadUtils.RouteSegment segment = segmentOf("A-5", 40.0, 39.8, 39.6, 39.4);
+        List<RoadUtils.RouteSegment> segments = Arrays.asList(segment);
+
+        // nowhere near the route (lon -20 instead of -4)
+        List<RoadUtils.RouteSegment> result = RoadUtils.advancePosition(
+                segments, new RoadUtils.TrackPoint(39.8, -20.0), 3.0);
+
+        assertSame(segments, result);
+    }
+
+    // ---------------------------------------------------------------
     // describe()
     // ---------------------------------------------------------------
 

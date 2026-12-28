@@ -1,6 +1,7 @@
 package es.xan.servantv3.road;
 
 import es.xan.servantv3.*;
+import es.xan.servantv3.messages.LocationReceived;
 import es.xan.servantv3.messages.TextMessage;
 import es.xan.servantv3.parrot.ParrotVerticle;
 
@@ -22,6 +23,7 @@ public class RoadVerticle extends AbstractServantVerticle {
         super(Constant.ROAD_VERTICLE);
 
         supportedActions(Actions.values());
+        supportedEvents(Events.PARROT_LOCATION_RECEIVED);
     }
 
     @Override
@@ -39,7 +41,6 @@ public class RoadVerticle extends AbstractServantVerticle {
     public enum Actions implements Action {
         START_MONITORING(TextMessage.class),
         CHECK_MONITORING(null),
-        UPDATING_TRACKING_POINT(TextMessage.class),
         STOP_MONITORING(TextMessage.class)
         ;
 
@@ -56,8 +57,12 @@ public class RoadVerticle extends AbstractServantVerticle {
 
     }
 
-    public void updating_tracking_point(TextMessage message) {
+    public void parrot_location_received(LocationReceived location) {
+        RoadUtils.TrackingInfo trackingInfo = this.monitoring_list.get(location.getUser());
+        if (trackingInfo == null) return;
 
+        trackingInfo.segments = RoadUtils.advancePosition(
+                trackingInfo.segments, new RoadUtils.TrackPoint(location.getLat(), location.getLon()));
     }
 
     public void check_monitoring() throws IOException {

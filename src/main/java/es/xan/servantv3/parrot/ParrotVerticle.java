@@ -97,6 +97,11 @@ public class ParrotVerticle extends AbstractServantVerticle implements Communica
 	}
 
 	@Override
+	public void onLocation(String sender, double lat, double lon) {
+		publishEvent(Events.PARROT_LOCATION_RECEIVED, new LocationReceived(sender, lat, lon));
+	}
+
+	@Override
 	public void onFile(String sender, String content) {
 		String[] items = content.split("#");
 		String caption = items[1];

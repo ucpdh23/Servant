@@ -194,6 +194,13 @@ data class Power(var power: Float)
 
 data class ParrotMessageReceived(var user: String, var message: String)
 
+/**
+ * A live-location ping from Telegram (the first fix, or any of the periodic updates while the
+ * user keeps sharing their live location). See CommunicationListener.onLocation and
+ * Events.PARROT_LOCATION_RECEIVED.
+ */
+data class LocationReceived(var user: String, var lat: Double, var lon: Double)
+
 data class MqttMsg(val topic : String, val payload: JsonObject)
 
 data class EventWrapper(val event : String, val body: Object)
