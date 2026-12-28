@@ -247,6 +247,66 @@ public class RoadUtilsTest {
     }
 
     // ---------------------------------------------------------------
+    // isSerious / filterSerious
+    // ---------------------------------------------------------------
+
+    @Test
+    public void isSerious_trueForAnAccidentByCausa() {
+        RoadUtils.DGTSituationRecord record = withId("1");
+        record.causa = "Accidente";
+
+        assertTrue(RoadUtils.isSerious(record));
+    }
+
+    @Test
+    public void isSerious_trueForAnAccidentBySubcausaEvenUnderAnotherCausa() {
+        RoadUtils.DGTSituationRecord record = withId("1");
+        record.causa = "Otras incidencias";
+        record.subcausa = "Accidente";
+
+        assertTrue(RoadUtils.isSerious(record));
+    }
+
+    @Test
+    public void isSerious_trueForACompleteRoadClosure() {
+        RoadUtils.DGTSituationRecord record = withId("1");
+        record.subtipoVialidad = "Carretera cortada";
+
+        assertTrue(RoadUtils.isSerious(record));
+    }
+
+    @Test
+    public void isSerious_falseForRoutineIncidents() {
+        RoadUtils.DGTSituationRecord stoppedVehicle = withId("1");
+        stoppedVehicle.causa = "Otras incidencias";
+        stoppedVehicle.subcausa = "Vehículo detenido";
+        assertFalse(RoadUtils.isSerious(stoppedVehicle));
+
+        RoadUtils.DGTSituationRecord roadworks = withId("2");
+        roadworks.causa = "Obras";
+        roadworks.subtipoVialidad = "Estrechamiento";
+        assertFalse(RoadUtils.isSerious(roadworks));
+
+        RoadUtils.DGTSituationRecord oneLaneClosed = withId("3");
+        oneLaneClosed.subtipoVialidad = "Sentido cortado";
+        assertFalse(RoadUtils.isSerious(oneLaneClosed));
+    }
+
+    @Test
+    public void filterSerious_keepsOnlyTheSeriousOnes() {
+        RoadUtils.DGTSituationRecord accident = withId("1");
+        accident.causa = "Accidente";
+
+        RoadUtils.DGTSituationRecord stoppedVehicle = withId("2");
+        stoppedVehicle.subcausa = "Vehículo detenido";
+
+        List<RoadUtils.DGTSituationRecord> result = RoadUtils.filterSerious(Arrays.asList(accident, stoppedVehicle));
+
+        assertEquals(1, result.size());
+        assertEquals("1", result.get(0).situationId);
+    }
+
+    // ---------------------------------------------------------------
     // advancePosition
     // ---------------------------------------------------------------
 

@@ -1,7 +1,9 @@
 package es.xan.servantv3.road;
 
 import es.xan.servantv3.*;
+import es.xan.servantv3.homeautomation.HomeVerticle;
 import es.xan.servantv3.messages.LocationReceived;
+import es.xan.servantv3.messages.PhoneCallRequest;
 import es.xan.servantv3.messages.TextMessage;
 import es.xan.servantv3.parrot.ParrotVerticle;
 
@@ -18,6 +20,8 @@ public class RoadVerticle extends AbstractServantVerticle {
     private static final Logger LOGGER = LoggerFactory.getLogger(RoadVerticle.class);
     /** Telegram caps messages at 4096 chars; this leaves headroom while still fitting several incidents. */
     private static final int MAX_NOTIFICATION_LENGTH = 3500;
+    /** A phone call interrupts driving, so accidents/closures only get one at most this often. */
+    private static final long CALL_COOLDOWN_MILLIS = TimeUnit.MINUTES.toMillis(30);
 
     public RoadVerticle() {
         super(Constant.ROAD_VERTICLE);
@@ -94,6 +98,16 @@ public class RoadVerticle extends AbstractServantVerticle {
 
             TextMessage message = new TextMessage(user, text);
             publishAction(ParrotVerticle.Actions.SEND, message);
+        }
+
+        List<RoadUtils.DGTSituationRecord> seriousNew = RoadUtils.filterSerious(newIncidents);
+        if (!seriousNew.isEmpty() && System.currentTimeMillis() - trackingInfo.lastCallAtMillis >= CALL_COOLDOWN_MILLIS) {
+            String callText = "Alerta en tu ruta: " + seriousNew.stream()
+                    .map(RoadUtils.DGTSituationRecord::describe)
+                    .collect(Collectors.joining(". "));
+
+            publishAction(HomeVerticle.Actions.PHONE_CALL, new PhoneCallRequest(callText));
+            trackingInfo.lastCallAtMillis = System.currentTimeMillis();
         }
     }
 

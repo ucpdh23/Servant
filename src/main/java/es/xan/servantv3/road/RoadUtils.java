@@ -402,6 +402,19 @@ public class RoadUtils {
     }
 
     // ---------------------------------------------------------------------
+    // Serious enough to call, not just message: accidents and full road closures
+    // ---------------------------------------------------------------------
+
+    public static boolean isSerious(DGTSituationRecord record) {
+        return "Accidente".equals(record.causa) || "Accidente".equals(record.subcausa)
+                || "Carretera cortada".equals(record.subtipoVialidad);
+    }
+
+    public static List<DGTSituationRecord> filterSerious(List<DGTSituationRecord> incidents) {
+        return incidents.stream().filter(RoadUtils::isSerious).collect(Collectors.toList());
+    }
+
+    // ---------------------------------------------------------------------
     // Resolving the shared Google Maps link into origin/destination coordinates
     // ---------------------------------------------------------------------
 
@@ -559,6 +572,7 @@ public class RoadUtils {
     public static class TrackingInfo {
         public List<RouteSegment> segments;
         public List<DGTSituationRecord> knownIncidents = new ArrayList<>();
+        public long lastCallAtMillis = 0;
     }
 
     private static class FilteredDataResponse {
@@ -574,6 +588,7 @@ public class RoadUtils {
         public Double pkFin;
         public String causa;
         public String subcausa;
+        public String subtipoVialidad;
         public String municipioIni;
         public String hacia;
         public String geometria;
