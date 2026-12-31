@@ -139,16 +139,26 @@ public class AbstractServantVerticle extends AbstractVerticle {
 
 		if (this.agent != null) {
 			JsonObject entity = body.containsKey("bean")? body.getJsonObject("bean") : null;
-			processInStateMachine(event, entity);
+			// Events are fire-and-forget: there's never a reply to send back.
+			processInStateMachine(event, entity, null);
 		}  else {
 			processEventAsMethodExecution(event, mEventMap.get(eventName), body, message);
 		}
 	}
 
-	private void processInStateMachine(Object operation, @Nullable JsonObject entity) {
+	private void processInStateMachine(Object operation, @Nullable JsonObject entity, @Nullable Message<Object> message) {
 //		LOGGER.info("processInStateMachine [{}-{}]", operation, entity.toString());
-		AgentInput input = new AgentInput(operation, entity);
+		AgentInput input = new AgentInput(operation, entity, message);
 		this.agent.process(input);
+
+		// Mirrors the 1-arg method-dispatch handler's automatic reply: a Then that didn't call
+		// input.reply(...) itself still owes the caller something, or it just times out after
+		// 30s with no clue why - see processAction's agent branch below.
+		if (message != null && !input.hasReplied()) {
+			ReplyBuilder builder = MessageBuilder.createReply();
+			builder.setOk();
+			message.reply(builder.build());
+		}
 	}
 
 	private void processEventAsMethodExecution(Event event, Pair<Event, Method> info, JsonObject body, Message<Object> message) {
@@ -197,7 +207,7 @@ public class AbstractServantVerticle extends AbstractVerticle {
 
 		if (this.agent != null) {
 			JsonObject entity = json.containsKey("bean")? json.getJsonObject("bean") : null;
-			processInStateMachine(action, entity);
+			processInStateMachine(action, entity, message);
 		} else {
 //			LOGGER.debug("mapped [{}-{}]", action, method.getName());
 

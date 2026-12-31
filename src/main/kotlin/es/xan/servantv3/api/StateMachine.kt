@@ -1,6 +1,7 @@
 package es.xan.servantv3.api
 
 import es.xan.servantv3.*
+import io.vertx.core.eventbus.Message
 import io.vertx.core.json.JsonObject
 import org.slf4j.LoggerFactory
 
@@ -34,9 +35,32 @@ class Transition<V, S : State<V>>(val predicate : (JsonObject) -> Boolean, val o
 
 class EventTransition<V, S : State<V>>(val predicate : (Events, JsonObject) -> Boolean, val operation: (V) -> S)
 
-data class AgentInput(val operation : Object, val entity : JsonObject) {
+/**
+ * entity is null for any Action/Event whose Actions/Events enum declares no payload class - a
+ * Kotlin-typed non-null JsonObject here would insert a constructor null-check that blows up on
+ * exactly that case, and since nothing between here and the event bus catches it, the caller
+ * just sees a silent 30s timeout with no clue why.
+ *
+ * message is null for an Event (there's never anyone waiting on a reply for those) and for an
+ * Action sent without a reply handler; when it's present and a transition's Then doesn't call
+ * reply() itself, AbstractServantVerticle sends a generic OK automatically once processing is
+ * done - the same auto/manual split the plain method-dispatch path makes between a 1-arg and a
+ * 2-arg handler.
+ */
+data class AgentInput(val operation : Object, val entity : JsonObject?, val message: Message<Object>? = null) {
+	private var replied = false
+
 	fun <V> entityAs(clazz: Class<V>) : V {
-		return JsonUtils.toBean(entity.encode(), clazz)
+		return JsonUtils.toBean(entity!!.encode(), clazz)
+	}
+
+	fun reply(builder: MessageBuilder.ReplyBuilder) {
+		message?.reply(builder.build())
+		replied = true
+	}
+
+	fun hasReplied() : Boolean {
+		return replied
 	}
 }
 
