@@ -60,6 +60,12 @@ public class RoadUtils {
     /** A live-location ping further than this from any point of the route is treated as noise/off-route, not progress. */
     public static final double MAX_POSITION_JUMP_KM = 3.0;
 
+    /** Speed between two consecutive live-location pings above this counts towards "driving", not still parked. */
+    public static final double DEFAULT_DRIVING_SPEED_KMH = 20.0;
+
+    /** How many consecutive above-threshold gaps are needed before departure counts as confirmed - avoids a single noisy/fast GPS jump right after sharing location triggering it. */
+    private static final int DRIVING_CONFIRMATION_SAMPLES = 2;
+
     private static final String DGT_FILTERED_DATA_URL = "https://etraffic.dgt.es/etrafficWEB/api/cache/getFilteredData";
     private static final List<String> FILTROS_VIA = Arrays.asList(
             "Carreteras cortadas", "Tráfico lento", "Circulación restringida",
@@ -390,15 +396,142 @@ public class RoadUtils {
     }
 
     // ---------------------------------------------------------------------
-    // Diffing between checks: only the newly-appeared incidents get notified
+    // Detecting that the trip has actually started, from live-location speed
     // ---------------------------------------------------------------------
 
-    public static List<DGTSituationRecord> resolveNewIncidents(List<DGTSituationRecord> previous, List<DGTSituationRecord> current) {
-        Set<String> previousIds = previous.stream().map(it -> it.situationId).collect(Collectors.toSet());
+    public static class PositionSample {
+        final TrackPoint point;
+        final long atMillis;
 
-        return current.stream()
-                .filter(it -> !previousIds.contains(it.situationId))
-                .collect(Collectors.toList());
+        public PositionSample(TrackPoint point, long atMillis) {
+            this.point = point;
+            this.atMillis = atMillis;
+        }
+    }
+
+    /** consecutiveFastSamples counts above-threshold gaps seen so far - see DRIVING_CONFIRMATION_SAMPLES. */
+    public static class SpeedTracker {
+        final PositionSample last;
+        final int consecutiveFastSamples;
+
+        public SpeedTracker() {
+            this(null, 0);
+        }
+
+        private SpeedTracker(PositionSample last, int consecutiveFastSamples) {
+            this.last = last;
+            this.consecutiveFastSamples = consecutiveFastSamples;
+        }
+    }
+
+    public static SpeedTracker recordSample(SpeedTracker tracker, PositionSample sample, double thresholdKmh) {
+        if (tracker.last == null) return new SpeedTracker(sample, 0);
+
+        double speed = speedKmh(tracker.last, sample);
+        int streak = speed >= thresholdKmh ? tracker.consecutiveFastSamples + 1 : 0;
+
+        return new SpeedTracker(sample, streak);
+    }
+
+    public static boolean isDriving(SpeedTracker tracker) {
+        return tracker.consecutiveFastSamples >= DRIVING_CONFIRMATION_SAMPLES;
+    }
+
+    static double speedKmh(PositionSample from, PositionSample to) {
+        double hours = (to.atMillis - from.atMillis) / 3_600_000.0;
+        if (hours <= 0) return 0;
+
+        return distanceKm(from.point, to.point) / hours;
+    }
+
+    // ---------------------------------------------------------------------
+    // Limiting how far ahead we look, and how far ahead something is
+    // ---------------------------------------------------------------------
+
+    /** Cuts the route down to at most maxKm ahead, walking its own points - not a straight line. */
+    public static List<RouteSegment> withinHorizon(List<RouteSegment> segments, double maxKm) {
+        List<RouteSegment> output = new ArrayList<>();
+        double consumedKm = 0;
+
+        for (RouteSegment segment : segments) {
+            List<TrackPoint> points = segment.points;
+            if (points.isEmpty()) continue;
+
+            List<TrackPoint> kept = new ArrayList<>();
+            kept.add(points.get(0));
+
+            for (int i = 1; i < points.size(); i++) {
+                double stepKm = distanceKm(points.get(i - 1), points.get(i));
+                if (consumedKm + stepKm > maxKm) {
+                    output.add(new RouteSegment(segment.carretera, kept));
+                    return output;
+                }
+
+                consumedKm += stepKm;
+                kept.add(points.get(i));
+            }
+
+            output.add(new RouteSegment(segment.carretera, kept));
+        }
+
+        return output;
+    }
+
+    /** Total length, in km, of what's left of the route - segments already behind us are assumed already dropped (see advancePosition). */
+    public static double remainingDistanceKm(List<RouteSegment> segments) {
+        double total = 0;
+
+        for (RouteSegment segment : segments) {
+            List<TrackPoint> points = segment.points;
+            for (int i = 1; i < points.size(); i++) {
+                total += distanceKm(points.get(i - 1), points.get(i));
+            }
+        }
+
+        return total;
+    }
+
+    /**
+     * How far ahead (in km, along the route) a matched incident is - walks the route's own
+     * segments/points accumulating distance until it reaches the point nearest the incident's
+     * geometry. Assumes the incident already passed isRelevant against these same segments;
+     * returns the full remaining distance if it can't be located (e.g. empty geometry), which
+     * errs towards treating it as further away rather than as immediately ahead.
+     */
+    public static double distanceAheadKm(List<RouteSegment> segments, DGTSituationRecord record) {
+        List<TrackPoint> incidentPoints = parseGeometry(record.geometria);
+        double cumulativeKm = 0;
+
+        for (RouteSegment segment : segments) {
+            List<TrackPoint> points = segment.points;
+            if (!incidentPoints.isEmpty() && sameRoad(segment.carretera, record.carretera)) {
+                int bestIdx = -1;
+                double bestDistance = Double.MAX_VALUE;
+
+                for (int i = 0; i < points.size(); i++) {
+                    for (TrackPoint incidentPoint : incidentPoints) {
+                        double distance = distanceKm(points.get(i), incidentPoint);
+                        if (distance < bestDistance) {
+                            bestDistance = distance;
+                            bestIdx = i;
+                        }
+                    }
+                }
+
+                if (bestIdx != -1 && bestDistance <= DEFAULT_BUFFER_KM) {
+                    for (int i = 1; i <= bestIdx; i++) {
+                        cumulativeKm += distanceKm(points.get(i - 1), points.get(i));
+                    }
+                    return cumulativeKm;
+                }
+            }
+
+            for (int i = 1; i < points.size(); i++) {
+                cumulativeKm += distanceKm(points.get(i - 1), points.get(i));
+            }
+        }
+
+        return cumulativeKm;
     }
 
     // ---------------------------------------------------------------------
@@ -565,14 +698,36 @@ public class RoadUtils {
             this.carretera = carretera;
         }
 
+        RouteSegment(String carretera, List<TrackPoint> points) {
+            this.carretera = carretera;
+            this.points.addAll(points);
+        }
+
         public String getCarretera() { return carretera; }
         public List<TrackPoint> getPoints() { return points; }
     }
 
-    public static class TrackingInfo {
+    /** Everything about the one trip RoadVerticle may be tracking at a time - see its own doc for why only one. */
+    public static class TripState {
+        public enum Phase { WAITING_FOR_DEPARTURE, VIAJE }
+
+        public final String user;
         public List<RouteSegment> segments;
-        public List<DGTSituationRecord> knownIncidents = new ArrayList<>();
+        public final double totalRouteKm;
+        public final long departureDeadlineAtMillis;
+
+        public Phase phase = Phase.WAITING_FOR_DEPARTURE;
+        public SpeedTracker speedTracker = new SpeedTracker();
+        public long tripStartedAtMillis;
+        public long lastHeartbeatAtMillis = 0;
         public long lastCallAtMillis = 0;
+
+        public TripState(String user, List<RouteSegment> segments, double totalRouteKm, long departureTimeoutMillis) {
+            this.user = user;
+            this.segments = segments;
+            this.totalRouteKm = totalRouteKm;
+            this.departureDeadlineAtMillis = System.currentTimeMillis() + departureTimeoutMillis;
+        }
     }
 
     private static class FilteredDataResponse {

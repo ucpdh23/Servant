@@ -132,6 +132,13 @@ public enum Rules {
 			msg -> { return reply(null, OperationUtils.forwarding(msg));},
 			"untrack"
 	),
+	ROAD_STATUS(RoadVerticle.Actions.GET_STATUS,
+			isContextFree()
+				.and(messageContains("incidencias")),
+			(tokens, userContext) -> {return null;},
+			msg -> { return reply(null, OperationUtils.forwarding(msg));},
+			"Reports the current position and any incidents ahead on the road trip being tracked, if any. Ex. incidencias"
+	),
 	SHUTDOWN_SECURITY(HomeVerticle.Actions.SHUTDOWN_SECURITY,
 			isContextFree()
 					.and(messageContains("apagar"))

@@ -210,43 +210,6 @@ public class RoadUtilsTest {
     }
 
     // ---------------------------------------------------------------
-    // resolveNewIncidents
-    // ---------------------------------------------------------------
-
-    @Test
-    public void resolveNewIncidents_onFirstCheckEverythingIsNew() {
-        RoadUtils.DGTSituationRecord a = withId("1");
-        RoadUtils.DGTSituationRecord b = withId("2");
-
-        List<RoadUtils.DGTSituationRecord> result = RoadUtils.resolveNewIncidents(
-                new ArrayList<>(), Arrays.asList(a, b));
-
-        assertEquals(2, result.size());
-    }
-
-    @Test
-    public void resolveNewIncidents_onlyReportsIdsNotSeenBefore() {
-        RoadUtils.DGTSituationRecord a = withId("1");
-        RoadUtils.DGTSituationRecord b = withId("2");
-
-        List<RoadUtils.DGTSituationRecord> result = RoadUtils.resolveNewIncidents(
-                Arrays.asList(a), Arrays.asList(a, b));
-
-        assertEquals(1, result.size());
-        assertEquals("2", result.get(0).situationId);
-    }
-
-    @Test
-    public void resolveNewIncidents_nothingNewWhenTheSnapshotIsUnchanged() {
-        RoadUtils.DGTSituationRecord a = withId("1");
-
-        List<RoadUtils.DGTSituationRecord> result = RoadUtils.resolveNewIncidents(
-                Arrays.asList(a), Arrays.asList(a));
-
-        assertTrue(result.isEmpty());
-    }
-
-    // ---------------------------------------------------------------
     // isSerious / filterSerious
     // ---------------------------------------------------------------
 
@@ -307,6 +270,82 @@ public class RoadUtilsTest {
     }
 
     // ---------------------------------------------------------------
+    // withinHorizon / remainingDistanceKm / distanceAheadKm
+    // ---------------------------------------------------------------
+
+    @Test
+    public void withinHorizon_keepsOnlyWhatFitsInTheBudget() {
+        // ~22.2km per gap (0.2 deg lat)
+        RoadUtils.RouteSegment segment = segmentOf("A-5", 40.0, 39.8, 39.6, 39.4);
+
+        List<RoadUtils.RouteSegment> result = RoadUtils.withinHorizon(Arrays.asList(segment), 30.0);
+
+        assertEquals(1, result.size());
+        // 1st gap (~22.2km) fits; the 2nd would push the total past 30km, so it's dropped
+        assertEquals(2, result.get(0).getPoints().size());
+    }
+
+    @Test
+    public void withinHorizon_stopsAcrossSegmentsOnceTheBudgetIsSpent() {
+        RoadUtils.RouteSegment first = segmentOf("A-5", 40.0, 39.8); // ~22.2km
+        RoadUtils.RouteSegment second = segmentOf("A-66", 39.8, 39.6); // another ~22.2km
+
+        List<RoadUtils.RouteSegment> result = RoadUtils.withinHorizon(Arrays.asList(first, second), 30.0);
+
+        // first segment fits whole; the budget runs out crossing into the second, which is kept
+        // only as its starting point, so the caller still knows which road comes next
+        assertEquals(2, result.size());
+        assertEquals("A-5", result.get(0).getCarretera());
+        assertEquals(2, result.get(0).getPoints().size());
+        assertEquals("A-66", result.get(1).getCarretera());
+        assertEquals(1, result.get(1).getPoints().size());
+    }
+
+    @Test
+    public void withinHorizon_keepsEverythingWhenTheWholeRouteFits() {
+        RoadUtils.RouteSegment segment = segmentOf("A-5", 40.0, 39.9);
+
+        List<RoadUtils.RouteSegment> result = RoadUtils.withinHorizon(Arrays.asList(segment), 100.0);
+
+        assertEquals(1, result.size());
+        assertEquals(2, result.get(0).getPoints().size());
+    }
+
+    @Test
+    public void remainingDistanceKm_sumsAcrossAllSegments() {
+        RoadUtils.RouteSegment first = segmentOf("A-5", 40.0, 39.8); // ~22.2km
+        RoadUtils.RouteSegment second = segmentOf("A-66", 39.8, 39.6, 39.4); // ~44.5km
+
+        double result = RoadUtils.remainingDistanceKm(Arrays.asList(first, second));
+
+        assertEquals(66.7, result, 1.0);
+    }
+
+    @Test
+    public void distanceAheadKm_accumulatesDistanceToTheMatchedPoint() {
+        // ~11.1km per gap (0.1 deg lat)
+        RoadUtils.RouteSegment segment = segmentOf("A-5", 40.0, 39.9, 39.8, 39.7);
+        RoadUtils.DGTSituationRecord record = incident("A-5", "both",
+                "{\"type\":\"Point\",\"coordinates\":[-4.0,39.8]}"); // matches the 3rd point (index 2)
+
+        double result = RoadUtils.distanceAheadKm(Arrays.asList(segment), record);
+
+        assertEquals(22.2, result, 1.0);
+    }
+
+    @Test
+    public void distanceAheadKm_sumsFullSegmentsBeforeTheMatchedOne() {
+        RoadUtils.RouteSegment first = segmentOf("A-5", 40.0, 39.9); // ~11.1km, not the incident's road
+        RoadUtils.RouteSegment second = segmentOf("A-66", 39.9, 39.8); // incident is right at its start
+        RoadUtils.DGTSituationRecord record = incident("A-66", "both",
+                "{\"type\":\"Point\",\"coordinates\":[-4.0,39.9]}");
+
+        double result = RoadUtils.distanceAheadKm(Arrays.asList(first, second), record);
+
+        assertEquals(11.1, result, 1.0);
+    }
+
+    // ---------------------------------------------------------------
     // advancePosition
     // ---------------------------------------------------------------
 
@@ -349,6 +388,57 @@ public class RoadUtilsTest {
                 segments, new RoadUtils.TrackPoint(39.8, -20.0), 3.0);
 
         assertSame(segments, result);
+    }
+
+    // ---------------------------------------------------------------
+    // speedKmh / recordSample / isDriving
+    // ---------------------------------------------------------------
+
+    @Test
+    public void speedKmh_distanceOverTime() {
+        RoadUtils.PositionSample from = new RoadUtils.PositionSample(new RoadUtils.TrackPoint(0, 0), 0L);
+        RoadUtils.PositionSample to = new RoadUtils.PositionSample(new RoadUtils.TrackPoint(0, 1), 3_600_000L);
+
+        assertEquals(111.19, RoadUtils.speedKmh(from, to), 0.5);
+    }
+
+    @Test
+    public void speedKmh_zeroOrNegativeElapsedTimeIsZero() {
+        RoadUtils.PositionSample from = new RoadUtils.PositionSample(new RoadUtils.TrackPoint(0, 0), 1000L);
+        RoadUtils.PositionSample to = new RoadUtils.PositionSample(new RoadUtils.TrackPoint(0, 1), 1000L);
+
+        assertEquals(0.0, RoadUtils.speedKmh(from, to), 0.0001);
+    }
+
+    @Test
+    public void isDriving_falseUntilTwoConsecutiveFastGaps() {
+        RoadUtils.SpeedTracker tracker = new RoadUtils.SpeedTracker();
+
+        tracker = RoadUtils.recordSample(tracker, new RoadUtils.PositionSample(new RoadUtils.TrackPoint(0, 0), 0L), 20.0);
+        assertFalse(RoadUtils.isDriving(tracker));
+
+        // ~111km/h, 1st fast gap
+        tracker = RoadUtils.recordSample(tracker, new RoadUtils.PositionSample(new RoadUtils.TrackPoint(0, 1), 3_600_000L), 20.0);
+        assertFalse(RoadUtils.isDriving(tracker));
+
+        // ~111km/h again, 2nd consecutive fast gap - now confirmed
+        tracker = RoadUtils.recordSample(tracker, new RoadUtils.PositionSample(new RoadUtils.TrackPoint(0, 2), 7_200_000L), 20.0);
+        assertTrue(RoadUtils.isDriving(tracker));
+    }
+
+    @Test
+    public void isDriving_aSlowGapResetsTheStreak() {
+        RoadUtils.SpeedTracker tracker = new RoadUtils.SpeedTracker();
+
+        tracker = RoadUtils.recordSample(tracker, new RoadUtils.PositionSample(new RoadUtils.TrackPoint(0, 0), 0L), 20.0);
+        tracker = RoadUtils.recordSample(tracker, new RoadUtils.PositionSample(new RoadUtils.TrackPoint(0, 1), 3_600_000L), 20.0); // fast
+        // same spot almost instantly - ~0km/h, resets the streak
+        tracker = RoadUtils.recordSample(tracker, new RoadUtils.PositionSample(new RoadUtils.TrackPoint(0, 1), 3_600_100L), 20.0);
+        assertFalse(RoadUtils.isDriving(tracker));
+
+        // fast again, but this is only the 1st consecutive fast gap since the reset
+        tracker = RoadUtils.recordSample(tracker, new RoadUtils.PositionSample(new RoadUtils.TrackPoint(0, 2), 7_200_100L), 20.0);
+        assertFalse(RoadUtils.isDriving(tracker));
     }
 
     // ---------------------------------------------------------------
